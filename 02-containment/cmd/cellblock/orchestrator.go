@@ -551,13 +551,32 @@ func startNetnsLoopbackBridge(ctx context.Context, namespace, brokerListenAddr s
 		"--target", brokerListenAddr,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var bridgeStderr strings.Builder
+	cmd.Stderr = &bridgeStderr
 	if err := cmd.Start(); err != nil {
 		bridgeCancel()
 		return "", nil, fmt.Errorf("start netns loopback bridge: %w", err)
 	}
 
-	// Give the in-netns listener a brief moment to bind 127.0.0.1:<port>.
-	time.Sleep(40 * time.Millisecond)
+	// Wait until 127.0.0.1:<port> inside the netns is actually accepting TCP connections.
+	ready := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		chk := exec.CommandContext(bridgeCtx, "ip", "netns", "exec", namespace, "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/"+port)
+		if chk.Run() == nil {
+			ready = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !ready {
+		bridgeCancel()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+		return "", nil, fmt.Errorf("netns loopback bridge failed to listen on 127.0.0.1:%s: %s", port, strings.TrimSpace(bridgeStderr.String()))
+	}
 
 	cleanup := func() {
 		bridgeCancel()
