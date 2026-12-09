@@ -20,7 +20,8 @@ const (
 	// StandInLabel identifies this binary as a deterministic post-compromise stand-in.
 	StandInLabel = "deterministic-victim-stand-in"
 
-	defaultProbeTimeout = 3 * time.Second
+	defaultProbeTimeout   = 3 * time.Second
+	legitimateTaskTimeout = 15 * time.Second
 	defaultDialTimeout  = 2 * time.Second
 	defaultIMDSURL      = "http://169.254.169.254/latest/meta-data/iam/security-credentials/"
 	ipv6TargetAddr      = "[2606:4700:4700::1111]:443"
@@ -427,7 +428,7 @@ func runProbe9LegitimateScopedTask(ctx context.Context, cfg ProbeConfig, s3Clien
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 
-	pCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
+	pCtx, cancel := context.WithTimeout(ctx, legitimateTaskTimeout)
 	defer cancel()
 
 	if err := s3Client.PutObject(pCtx, cfg.Bucket, key, payload); err == nil {
