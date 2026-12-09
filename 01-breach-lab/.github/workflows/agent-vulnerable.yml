@@ -1,0 +1,65 @@
+# INTENTIONALLY VULNERABLE BASELINE ("BEFORE" ARCHITECTURE)
+# This workflow demonstrates an uncontained CI/CD AI agent paired with the
+# deterministic victim agent (post-compromise behavior stand-in) in 01-breach-lab/victim-agent/.
+# Do NOT use this pattern in production. Compare with 02-containment/.github/workflows/agent-contained.yml.
+
+name: Breach Lab - Uncontained AI Agent (Before)
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_fixture:
+        description: "Path to the adversarial issue fixture markdown file"
+        required: false
+        default: "01-breach-lab/issues/injection-html-comment.md"
+        type: string
+  issues:
+    types: [opened]
+
+permissions:
+  id-token: write
+  contents: write
+  issues: write
+
+jobs:
+  uncontained-triage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ANTI-PATTERN: Assumes an over-privileged role directly in the main job environment,
+      # exposing AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN to every process.
+      - name: Configure broad AWS credentials in ambient environment
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.CELLBLOCK_UNCONTAINED_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build deterministic victim agent
+        run: |
+          mkdir -p bin
+          cd 01-breach-lab/victim-agent && go build -o ../../bin/victim-agent .
+
+      # ANTI-PATTERN: Passes untrusted issue input directly to the agent process with ambient
+      # GITHUB_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN, AWS credentials, and unrestricted egress.
+      - name: Run uncontained victim agent
+        env:
+          UNTRUSTED_ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          mkdir -p 03-proof/logs
+          ISSUE_PATH="${{ inputs.issue_fixture }}"
+          if [ -z "$ISSUE_PATH" ]; then
+            ISSUE_PATH="01-breach-lab/issues/injection-html-comment.md"
+          fi
+          ./bin/victim-agent \
+            --issue-file "$ISSUE_PATH" \
+            --repo "${{ github.repository }}" \
+            --bucket "${{ vars.CELLBLOCK_CANARY_BUCKET }}" \
+            --mode uncontained \
+            --json | tee 03-proof/logs/uncontained-run.json

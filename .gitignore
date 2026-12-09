@@ -1,0 +1,25 @@
+# Compiled binaries and build outputs
+/bin/
+*.exe
+*.out
+*.test
+coverage.out
+
+# Terraform local state, providers, and variable secrets
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+.terraform.lock.hcl
+
+# Local secrets, temporary sockets, and scratch artifacts
+.env
+.env.*
+*.pem
+*.key
+/tmp/
+
+# IDE/OS noise
+.DS_Store
+.idea/
+.vscode/
