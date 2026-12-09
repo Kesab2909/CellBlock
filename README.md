@@ -51,7 +51,7 @@ Verified by [`03-proof/run_attack_matrix.sh`](03-proof/run_attack_matrix.sh) and
 
 ## 5-Minute Composite Action Quickstart
 
-Drop [`action.yml`](action.yml) into any GitHub Actions workflow (pin the full 40-character commit SHA in production):
+Drop [`action.yml`](action.yml) into any Linux runner workflow with **`Go >= 1.22`**, **`iproute2`**, **`nftables`**, and **passwordless `sudo`** (pin the full 40-character commit SHA in production):
 
 ```yaml
 - name: Run agent inside CellBlock containment

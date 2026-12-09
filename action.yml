@@ -1,5 +1,5 @@
 name: "CellBlock Containment Runner"
-description: "Run untrusted CI/CD agent commands inside Linux netns, nftables, eBPF, FQDN-allowlisted DNS, UID-split, and scoped AWS STS containment."
+description: "Run untrusted CI/CD agent commands inside Linux netns, nftables, FQDN-allowlisted DNS, UID-split, and scoped AWS STS containment."
 
 inputs:
   cage-file:
@@ -34,11 +34,13 @@ runs:
   steps:
     - name: Build CellBlock binary and eBPF bytecode if not pre-installed
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
         if [[ ! -x /usr/local/bin/cellblock ]]; then
           (
-            cd "${{ github.action_path }}/02-containment"
+            cd "${ACTION_PATH}/02-containment"
             CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /tmp/cellblock-action ./cmd/cellblock
           )
           sudo install -m 0755 /tmp/cellblock-action /usr/local/bin/cellblock
@@ -47,41 +49,50 @@ runs:
         if [[ ! -f /usr/local/lib/cellblock/egress_monitor.bpf.o ]]; then
           if command -v clang >/dev/null 2>&1; then
             clang -O2 -g -target bpf -Wall -Werror \
-              -c "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.c" \
+              -c "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.c" \
               -o /tmp/egress_monitor.bpf.o
             sudo install -d -m 0755 /usr/local/lib/cellblock
             sudo install -m 0644 /tmp/egress_monitor.bpf.o /usr/local/lib/cellblock/egress_monitor.bpf.o
             rm -f /tmp/egress_monitor.bpf.o
-          elif [[ -f "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.o" ]]; then
+          elif [[ -f "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.o" ]]; then
             sudo install -d -m 0755 /usr/local/lib/cellblock
-            sudo install -m 0644 "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.o" /usr/local/lib/cellblock/egress_monitor.bpf.o
+            sudo install -m 0644 "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.o" /usr/local/lib/cellblock/egress_monitor.bpf.o
           fi
         fi
 
     - name: Execute command inside CellBlock containment
       shell: bash
+      env:
+        INPUT_CAGE_FILE: ${{ inputs.cage-file }}
+        INPUT_TASK_NAME: ${{ inputs.task-name }}
+        INPUT_AWS_ROLE_ARN: ${{ inputs.aws-role-arn }}
+        INPUT_AGENT_COMMAND: ${{ inputs.agent-command }}
+        INPUT_REQUIRE_EBPF: ${{ inputs.require-ebpf }}
+        INPUT_AUDIT_LOG: ${{ inputs.audit-log }}
       run: |
         set -euo pipefail
         REQUIRE_EBPF_FLAG=""
-        if [[ "${{ inputs.require-ebpf }}" == "true" ]]; then
+        if [[ "${INPUT_REQUIRE_EBPF}" == "true" ]]; then
           REQUIRE_EBPF_FLAG="--require-ebpf"
         fi
         sudo -E /usr/local/bin/cellblock run \
-          --policy "${{ inputs.cage-file }}" \
+          --policy "${INPUT_CAGE_FILE}" \
           --repo "${GITHUB_REPOSITORY:-local/repo}" \
-          --run-id "${GITHUB_RUN_ID:-local-0}-${{ inputs.task-name }}" \
-          --role-arn "${{ inputs.aws-role-arn }}" \
+          --run-id "${GITHUB_RUN_ID:-local-0}-${INPUT_TASK_NAME}" \
+          --role-arn "${INPUT_AWS_ROLE_ARN}" \
           --bpf-object /usr/local/lib/cellblock/egress_monitor.bpf.o \
           ${REQUIRE_EBPF_FLAG} \
-          --audit-log "${{ inputs.audit-log }}" \
-          -- /bin/sh -lc "${{ inputs.agent-command }}"
+          --audit-log "${INPUT_AUDIT_LOG}" \
+          -- /bin/sh -lc "${INPUT_AGENT_COMMAND}"
 
     - name: Verify tamper-evident audit log and export audit-root-hash
       id: verify
       if: always()
       shell: bash
+      env:
+        INPUT_AUDIT_LOG: ${{ inputs.audit-log }}
       run: |
         set -euo pipefail
-        VERIFY_JSON="$(/usr/local/bin/cellblock verify-audit --json --file "${{ inputs.audit-log }}")"
+        VERIFY_JSON="$(/usr/local/bin/cellblock verify-audit --json --file "${INPUT_AUDIT_LOG}")"
         ROOT_HASH="$(python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["FinalHash"])' <<< "${VERIFY_JSON}")"
         echo "audit-root-hash=${ROOT_HASH}" >> "${GITHUB_OUTPUT}"

@@ -129,6 +129,9 @@ func TestGitHubAction_CompositeHardening(t *testing.T) {
 		t.Fatal("action.yml must define at least one step")
 	}
 	for idx, step := range doc.Runs.Steps {
+		if strings.Contains(step.Run, "${{ inputs.") || strings.Contains(step.Run, "${{inputs.") {
+			t.Fatalf("action.yml step %d (%q) interpolates ${{ inputs.* }} directly in run: (use env: instead)", idx, step.Name)
+		}
 		if step.Uses == "" {
 			continue
 		}
