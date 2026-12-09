@@ -368,27 +368,16 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 	}
 
 	// 9. Launch untrusted agent command under watchdog inside netns as uid 65102.
-	var cmd *exec.Cmd
-	if deps.SkipNetnsExec {
-		cmd = exec.Command(cfg.Command[0], cfg.Command[1:]...)
-	} else {
-		args := append([]string{"netns", "exec", topo.Namespace}, cfg.Command...)
-		cmd = exec.Command("ip", args...)
+	// Note: `ip netns exec` requires CAP_SYS_ADMIN (root) to call setns(CLONE_NEWNET)
+	// and remount /sys, so we enter the netns first and drop to uid 65102 inside it via setpriv.
+	cmd, err := buildAgentCommand(topo.Namespace, splitCfg.Agent, cfg.Command, deps.SkipNetnsExec, deps.SkipUIDDrop)
+	if err != nil {
+		return RunResult{ExitCode: 1}, err
 	}
 	cmd.Env = agentEnv
 	cmd.Dir = splitCfg.Agent.HomeDir
 	cmd.Stdout = cfg.Stdout
 	cmd.Stderr = cfg.Stderr
-
-	if deps.SkipUIDDrop {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	} else {
-		attr, attrErr := sandbox.BuildSysProcAttr(splitCfg.Agent)
-		if attrErr != nil {
-			return RunResult{ExitCode: 1}, fmt.Errorf("build agent SysProcAttr: %w", attrErr)
-		}
-		cmd.SysProcAttr = attr
-	}
 
 	maxDur := time.Duration(spec.Task.MaxDurationSeconds) * time.Second
 	if cfg.MaxDurationOverride > 0 {
@@ -489,6 +478,43 @@ func waitForBrokerHealthz(ctx context.Context, listenAddr string, errCh <-chan e
 		time.Sleep(15 * time.Millisecond)
 	}
 	return fmt.Errorf("broker server failed /healthz readiness check at %s", healthURL)
+}
+
+func buildAgentCommand(namespace string, agent sandbox.AccountSpec, command []string, skipNetnsExec, skipUIDDrop bool) (*exec.Cmd, error) {
+	if len(command) == 0 {
+		return nil, errors.New("agent command is required")
+	}
+
+	if !skipNetnsExec {
+		args := []string{"netns", "exec", namespace}
+		if !skipUIDDrop {
+			args = append(args,
+				"setpriv",
+				fmt.Sprintf("--reuid=%d", agent.UID),
+				fmt.Sprintf("--regid=%d", agent.GID),
+				"--clear-groups",
+				"--inh-caps=-all",
+				"--nnp",
+			)
+		}
+		args = append(args, command...)
+		cmd := exec.Command("ip", args...)
+		// Keep root until `ip netns exec` completes setns(CLONE_NEWNET) + /sys mount.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return cmd, nil
+	}
+
+	cmd := exec.Command(command[0], command[1:]...)
+	if skipUIDDrop {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return cmd, nil
+	}
+	attr, err := sandbox.BuildSysProcAttr(agent)
+	if err != nil {
+		return nil, fmt.Errorf("build agent SysProcAttr: %w", err)
+	}
+	cmd.SysProcAttr = attr
+	return cmd, nil
 }
 
 func envBoolTrue(name string) bool {

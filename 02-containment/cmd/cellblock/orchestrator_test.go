@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Kesab2909/cellblock/02-containment/bpf"
+	"github.com/Kesab2909/cellblock/02-containment/sandbox"
 	"github.com/Kesab2909/cellblock/02-containment/telemetry"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -694,5 +695,31 @@ func TestOrchestrator_RequireEBPF_FailClosedAndAuditTelemetry(t *testing.T) {
 	}
 	if !strings.Contains(auditBuf.String(), `"attached":false`) || !strings.Contains(auditBuf.String(), `"mode":"fallback"`) {
 		t.Fatalf("expected attached=false and mode=fallback in EBPF_ATTACHED record, got:\n%s", auditBuf.String())
+	}
+}
+
+func TestBuildAgentCommand_NetnsExecBeforePrivilegeDrop(t *testing.T) {
+	splitCfg := sandbox.DefaultSplitConfig("/tmp/cellblock-work")
+	cmd, err := buildAgentCommand("cb-test-ns", splitCfg.Agent, []string{"/bin/sh", "-c", "id"}, false, false)
+	if err != nil {
+		t.Fatalf("buildAgentCommand failed: %v", err)
+	}
+
+	if filepath.Base(cmd.Path) != "ip" {
+		t.Fatalf("expected outer binary to be ip, got %q", cmd.Path)
+	}
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.Credential != nil {
+		t.Fatalf("outer ip netns exec command must NOT drop UID/GID via SysProcAttr.Credential before entering netns: %+v", cmd.SysProcAttr.Credential)
+	}
+
+	joined := strings.Join(cmd.Args, " ")
+	netnsIdx := strings.Index(joined, "netns exec cb-test-ns")
+	setprivIdx := strings.Index(joined, "setpriv --reuid=65102 --regid=65102")
+	agentIdx := strings.Index(joined, "/bin/sh -c id")
+	if netnsIdx < 0 || setprivIdx < 0 || agentIdx < 0 {
+		t.Fatalf("missing expected segments in command args: %q", joined)
+	}
+	if !(netnsIdx < setprivIdx && setprivIdx < agentIdx) {
+		t.Fatalf("invalid order: ip netns exec must wrap setpriv which must wrap agent command; got %q", joined)
 	}
 }
