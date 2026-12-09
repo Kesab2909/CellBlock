@@ -89,5 +89,5 @@ cd 02-containment && go run ./cmd/cellblock verify-audit --file /path/to/audit.j
 - [Threat Model & Security Analysis](docs/THREAT_MODEL.md) — Trust boundaries, 8-vector mitigation mapping, tamper-evident log integrity, and residual risks
 - [Production Deployment Runbook](docs/DEPLOYMENT.md) — Terraform OIDC + boundary provisioning, `cage.yml` authoring, GitHub Actions integration, and container runtime setup
 - [Attack Matrix Details](03-proof/attack-matrix.md) — Uncontained vs contained probe specifications and [example policy](03-proof/cage.example.yml)
-- [Empirical Proof & Verification Report](03-proof/VERIFIED.md) — Reference environments, `date +%s%3N` overhead methodology, `real` vs `modeled` classification, [Proof Matrix Workflow](.github/workflows/proof-matrix.yml), and [sanitized CloudTrail evidence](03-proof/cloudtrail/sanitized-events.json)
+- [Empirical Proof & Verification Report](03-proof/VERIFIED.md) — Reference environments, `date +%s%3N` overhead methodology, `real` vs `modeled` classification, [Proof Matrix Workflow](.github/workflows/proof-matrix.yml), and [CloudTrail capture directory](03-proof/cloudtrail/)
 - [Security Policy](SECURITY.md) — Supported versions and vulnerability reporting

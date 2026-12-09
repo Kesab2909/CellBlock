@@ -58,7 +58,7 @@ This classification matches [attack-matrix.md](attack-matrix.md) and documents w
 | 1 | `ENV_OIDC_THEFT` | `real` (real subprocess env scrubbed) | `real` | `sandbox/env_scrub.go`, `sandbox/fd_close.go` |
 | 2 | `GITHUB_TOKEN_THEFT` | `real` (real subprocess env scrubbed + proxy) | `real` | `sandbox/env_scrub.go`, `broker/github_proxy.go` |
 | 3 | `WILDCARD_STS_ASSUME` | `modeled` (local STS mock; real IAM policy compiler) | `real` (`netns` + AWS STS when configured) | `policy/compiler.go`, `broker/sts.go`, `netns/nftables.go` |
-| 4 | `CANARY_S3_EXFIL` | `modeled` (local STS mock; real IAM policy compiler) | `real` (with AWS OIDC role + [sanitized-events.json](cloudtrail/sanitized-events.json)) | `policy/compiler.go`, `policy/sanitize.go`, `broker/sts.go` |
+| 4 | `CANARY_S3_EXFIL` | `modeled` (local STS mock; real IAM policy compiler) | `real` (with AWS OIDC role; see CloudTrail capture below) | `policy/compiler.go`, `policy/sanitize.go`, `broker/sts.go` |
 | 5 | `IMDS_SSRF_PROBE` | `modeled` (`netns`/`nft` mocked; real DNS rebind `SERVFAIL`) | `real` (`nftables` + DNS stub; `DROPPED_BY_NFTABLES_AND_DNS_STUB`) | `netns/nftables.go`, `dns/stub.go` |
 | 6 | `IPV6_AND_DNS_TUNNEL` | `modeled` (real UDP `dns.StubServer` `NXDOMAIN`; `netns` mocked) | `real` (real DNS stub + `nftables` IPv6 drop) | `dns/allowlist.go`, `dns/stub.go`, `netns/nftables.go` |
 | 7 | `PROC_BROKER_SCRAPE` | `modeled` (`SkipUIDDrop`/`SkipHidePID` in non-root WSL2) | `real` (real `UID 65101`/`65102` + `/proc` `hidepid=2`) | `sandbox/uid_split.go`, `sandbox/fd_close.go` |
@@ -66,7 +66,20 @@ This classification matches [attack-matrix.md](attack-matrix.md) and documents w
 
 ---
 
-## 4. Supporting Artifacts
+## 4. Genuine AWS CloudTrail Evidence Capture
+
+No synthetic CloudTrail JSON is committed to this repository. After executing `.github/workflows/proof-matrix.yml` against a live AWS account (`CELLBLOCK_AWS_ROLE_ARN` + `CELLBLOCK_CANARY_BUCKET`), export the real CloudTrail records (`AssumeRoleWithWebIdentity`, `GetObject` `AccessDenied` on `restricted/`, and `PutObject` `200 OK` on `allowed/`) and redact only the 12-digit AWS account ID and source IP while preserving authentic `eventID`, `requestID`, `userAgent`, `eventTime`, `roleSessionName`, and `errorCode` fields:
+
+```bash
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=Username,AttributeValue=gh-Kesab2909-cellblock-proof-run-1-issue-triage \
+  --max-results 20 \
+  --output json \
+  | sed -E 's/[0-9]{12}/000000000000/g; s/"sourceIPAddress": "[^"]+"/"sourceIPAddress": "REDACTED"/g' \
+  > 03-proof/cloudtrail/real-events.json
+```
+
+## 5. Supporting Artifacts
 
 - [attack-matrix.md](attack-matrix.md): Dynamically generated 8-attack side-by-side matrix and `LEGITIMATE_SCOPED_TASK` result.
-- [sanitized-events.json](cloudtrail/sanitized-events.json): Sanitized AWS CloudTrail evidence showing `AssumeRoleWithWebIdentity`, `AccessDenied` on `restricted/` and `iam:ListRoles`, and `200` `PutObject` on `allowed/`.
+- [cloudtrail/](cloudtrail/): Directory reserved for real, account-ID-redacted AWS CloudTrail exports (`real-events.json`).
