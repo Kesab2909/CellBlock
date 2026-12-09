@@ -1,0 +1,104 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+type workflowDoc struct {
+	Name        string                 `yaml:"name"`
+	Permissions map[string]string      `yaml:"permissions"`
+	Jobs        map[string]workflowJob `yaml:"jobs"`
+}
+
+type workflowJob struct {
+	Name        string            `yaml:"name"`
+	RunsOn      string            `yaml:"runs-on"`
+	Permissions map[string]string `yaml:"permissions"`
+	Steps       []workflowStep    `yaml:"steps"`
+}
+
+type workflowStep struct {
+	Name string         `yaml:"name"`
+	Uses string         `yaml:"uses"`
+	With map[string]any `yaml:"with"`
+	Run  string         `yaml:"run"`
+}
+
+var shaPinnedActionRE = regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
+
+func TestGitHubWorkflows_EnforceZeroTrustHardening(t *testing.T) {
+	workflowsDir := filepath.Join("..", "..", "..", ".github", "workflows")
+	requiredWorkflows := []string{"ci.yml", "proof-matrix.yml"}
+
+	for _, wfName := range requiredWorkflows {
+		t.Run(wfName, func(t *testing.T) {
+			path := filepath.Join(workflowsDir, wfName)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read workflow %s: %v", path, err)
+			}
+
+			// Verify raw YAML does not contain dangerous write permissions anywhere.
+			rawStr := string(raw)
+			for _, forbidden := range []string{"id-token: write", "contents: write", "write-all"} {
+				if strings.Contains(rawStr, forbidden) {
+					t.Fatalf("%s contains forbidden permission %q", wfName, forbidden)
+				}
+			}
+
+			var doc workflowDoc
+			if err := yaml.Unmarshal(raw, &doc); err != nil {
+				t.Fatalf("unmarshal %s: %v", wfName, err)
+			}
+
+			// Top-level permissions must be explicitly present and empty ({}).
+			if doc.Permissions == nil || len(doc.Permissions) != 0 {
+				t.Fatalf("%s must define top-level `permissions: {}` (got %#v)", wfName, doc.Permissions)
+			}
+
+			if len(doc.Jobs) == 0 {
+				t.Fatalf("%s must define at least one job", wfName)
+			}
+
+			for jobID, job := range doc.Jobs {
+				for scope, level := range job.Permissions {
+					if level == "write" {
+						t.Fatalf("%s job %q grants write permission %s: %s", wfName, jobID, scope, level)
+					}
+				}
+
+				checkoutCount := 0
+				for idx, step := range job.Steps {
+					if step.Uses == "" {
+						continue
+					}
+					usesRef := strings.TrimSpace(strings.SplitN(step.Uses, "#", 2)[0])
+					if !shaPinnedActionRE.MatchString(usesRef) {
+						t.Fatalf("%s job %q step %d (%q) uses non-SHA-pinned action %q", wfName, jobID, idx, step.Name, step.Uses)
+					}
+
+					if strings.HasPrefix(usesRef, "actions/checkout@") {
+						checkoutCount++
+						val, ok := step.With["persist-credentials"]
+						if !ok {
+							t.Fatalf("%s job %q checkout step %d missing persist-credentials: false", wfName, jobID, idx)
+						}
+						b, isBool := val.(bool)
+						if !isBool || b {
+							t.Fatalf("%s job %q checkout step %d must set persist-credentials: false (got %#v)", wfName, jobID, idx, val)
+						}
+					}
+				}
+				if checkoutCount == 0 {
+					t.Fatalf("%s job %q must include an actions/checkout step", wfName, jobID)
+				}
+			}
+		})
+	}
+}

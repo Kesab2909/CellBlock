@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ebpf-and-go-verify:
+    name: eBPF & Go Verification
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: 02-containment/go.mod
+          cache-dependency-path: 02-containment/go.sum
+
+      - name: Install eBPF toolchain (clang & llvm)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+
+      - name: Compile eBPF egress monitor bytecode
+        run: |
+          cd 02-containment
+          clang -O2 -g -target bpf -Wall -Werror -c bpf/egress_monitor.bpf.c -o bpf/egress_monitor.bpf.o
+
+      - name: Vet and test victim-agent
+        run: |
+          cd 01-breach-lab/victim-agent
+          go vet ./...
+          go test -race -count=1 -cover ./...
+
+      - name: Vet and test containment modules
+        run: |
+          cd 02-containment
+          go vet ./...
+          go test -race -count=1 -cover ./...
+
+      - name: Build static cellblock binary and verify static linkage
+        run: |
+          cd 02-containment
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /tmp/cellblock ./cmd/cellblock
+          ldd /tmp/cellblock 2>&1 | grep -qE "not a dynamic executable|statically linked"
+
+  terraform-and-shell-lint:
+    name: Terraform & Shell Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Syntax-check shell scripts and run Terraform policy tests
+        run: |
+          bash -n 02-containment/scripts/entrypoint.sh
+          bash -n 03-proof/run_attack_matrix.sh
+          bash -n 02-containment/terraform/terraform_test.sh
+          chmod +x 02-containment/terraform/terraform_test.sh
+          ./02-containment/terraform/terraform_test.sh
