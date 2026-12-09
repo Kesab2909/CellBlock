@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,11 +17,17 @@ func TestReleaseReadiness_DocsLinksAndArtifacts(t *testing.T) {
 	requiredFiles := []string{
 		"README.md",
 		"CHANGELOG.md",
+		"LICENSE",
+		"SECURITY.md",
+		"action.yml",
 		"Makefile",
 		"docs/ARCHITECTURE.md",
 		"docs/THREAT_MODEL.md",
 		"docs/DEPLOYMENT.md",
 		"03-proof/attack-matrix.md",
+		"03-proof/VERIFIED.md",
+		"03-proof/sample-output.json",
+		"03-proof/cloudtrail/sanitized-events.json",
 		"03-proof/cage.example.yml",
 		"03-proof/run_attack_matrix.sh",
 		"02-containment/Dockerfile",
@@ -40,13 +47,31 @@ func TestReleaseReadiness_DocsLinksAndArtifacts(t *testing.T) {
 		}
 	}
 
+	jsonArtifacts := []string{
+		"03-proof/sample-output.json",
+		"03-proof/cloudtrail/sanitized-events.json",
+	}
+	for _, jsonRel := range jsonArtifacts {
+		jsonPath := filepath.Join(repoRoot, filepath.FromSlash(jsonRel))
+		raw, err := os.ReadFile(jsonPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", jsonRel, err)
+		}
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("invalid JSON in %s: %v", jsonRel, err)
+		}
+	}
+
 	markdownDocs := []string{
 		"README.md",
 		"CHANGELOG.md",
+		"SECURITY.md",
 		"docs/ARCHITECTURE.md",
 		"docs/THREAT_MODEL.md",
 		"docs/DEPLOYMENT.md",
 		"03-proof/attack-matrix.md",
+		"03-proof/VERIFIED.md",
 	}
 
 	for _, docRel := range markdownDocs {

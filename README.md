@@ -49,7 +49,22 @@ Verified by [`03-proof/run_attack_matrix.sh`](03-proof/run_attack_matrix.sh) and
 
 ---
 
-## Quickstart
+## 5-Minute Composite Action Quickstart
+
+Drop [`action.yml`](action.yml) into any GitHub Actions workflow (pin the full 40-character commit SHA in production):
+
+```yaml
+- name: Run agent inside CellBlock containment
+  uses: Kesab2909/cellblock@v1.0.0 # Pin to full 40-char commit SHA in production
+  with:
+    cage-file: 03-proof/cage.example.yml
+    task-name: issue-triage
+    aws-role-arn: ${{ vars.CELLBLOCK_OIDC_ROLE_ARN }}
+    agent-command: ./scripts/triage-issue.sh
+    require-ebpf: "true"
+```
+
+## Quickstart (Local Verification)
 
 ```bash
 # 1. Run full Go test suites with race detector across breach-lab & containment
@@ -74,4 +89,5 @@ cd 02-containment && go run ./cmd/cellblock verify-audit --file /path/to/audit.j
 - [Threat Model & Security Analysis](docs/THREAT_MODEL.md) — Trust boundaries, 8-vector mitigation mapping, tamper-evident log integrity, and residual risks
 - [Production Deployment Runbook](docs/DEPLOYMENT.md) — Terraform OIDC + boundary provisioning, `cage.yml` authoring, GitHub Actions integration, and container runtime setup
 - [Attack Matrix Details](03-proof/attack-matrix.md) — Uncontained vs contained probe specifications and [example policy](03-proof/cage.example.yml)
+- [Empirical Proof & Verification Report](03-proof/VERIFIED.md) — Reference environments, overhead benchmarks, `real` vs `modeled` classification, [sample output](03-proof/sample-output.json), and [sanitized CloudTrail evidence](03-proof/cloudtrail/sanitized-events.json)
 - [Security Policy](SECURITY.md) — Supported versions and vulnerability reporting
