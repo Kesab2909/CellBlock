@@ -18,7 +18,7 @@ inputs:
   require-ebpf:
     description: "Fail closed if kernel eBPF cgroup attachment cannot succeed."
     required: false
-    default: "true"
+    default: "false"
   audit-log:
     description: "Path to write the tamper-evident SHA-256 hash-chained audit.jsonl file."
     required: false

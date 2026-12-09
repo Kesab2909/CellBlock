@@ -125,6 +125,13 @@ func TestGitHubAction_CompositeHardening(t *testing.T) {
 	if doc.Runs.Using != "composite" {
 		t.Fatalf("expected runs.using=composite, got %q", doc.Runs.Using)
 	}
+	reqEBPF, ok := doc.Inputs["require-ebpf"].(map[string]any)
+	if !ok {
+		t.Fatalf("action.yml missing inputs.require-ebpf map")
+	}
+	if defVal, ok := reqEBPF["default"].(string); !ok || defVal != "false" {
+		t.Fatalf("action.yml inputs.require-ebpf.default = %#v, want \"false\"", reqEBPF["default"])
+	}
 	if len(doc.Runs.Steps) == 0 {
 		t.Fatal("action.yml must define at least one step")
 	}
