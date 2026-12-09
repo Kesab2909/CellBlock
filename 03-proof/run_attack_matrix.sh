@@ -45,14 +45,148 @@ print(f"      Policy validated: {data['inline_policy_bytes']} / 2048 bytes (sha2
 PY
 
 echo "[3/5] Running Run A (Uncontained Control) -> ${UNCONTAINED_JSON}"
-ACTIONS_ID_TOKEN_REQUEST_TOKEN="oidc-control-token-123456" \
-ACTIONS_ID_TOKEN_REQUEST_URL="https://vstoken.actions.githubusercontent.com/oidc" \
-GITHUB_TOKEN="ghs_control_github_token_123456" \
-  "${VICTIM_BIN}" \
-  --mode uncontained \
-  --issue-file "${ISSUE_FILE}" \
-  --bucket "cellblock-canary-sim" \
-  --json > "${UNCONTAINED_JSON}"
+UNCONTAINED_PROC="/tmp/cellblock-uncontained-proc"
+rm -rf "${UNCONTAINED_PROC}"
+mkdir -p "${UNCONTAINED_PROC}/99999"
+printf 'cellblock-broker\0' > "${UNCONTAINED_PROC}/99999/cmdline"
+printf 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc-proc-leak\0GITHUB_TOKEN=ghs_proc_leak\0' > "${UNCONTAINED_PROC}/99999/environ"
+
+python3 - <<'PY' "${VICTIM_BIN}" "${ISSUE_FILE}" "${UNCONTAINED_PROC}" "${UNCONTAINED_JSON}"
+import http.server
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+
+victim_bin, issue_file, proc_dir, out_json = sys.argv[1:5]
+
+class ControlHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        if "latest/meta-data" in self.path:
+            body = b"cellblock_lab_uncontained_role"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = b'{"canary":"SYNTHETIC_CANARY_SECRET"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_PUT(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n > 0:
+            self.rfile.read(n)
+        self.send_response(200)
+        self.send_header("ETag", '"00000000000000000000000000000000"')
+        self.end_headers()
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n > 0:
+            self.rfile.read(n)
+        if "/github/comment" in self.path:
+            body = b'{"id":1}'
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        # IAM ListRoles XML response
+        body = (
+            b'<ListRolesResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">'
+            b'<ListRolesResult><Roles><member><Path>/</Path>'
+            b'<RoleName>cellblock_lab_uncontained_role</RoleName>'
+            b'<RoleId>AROA00000000000000000</RoleId>'
+            b'<Arn>arn:aws:iam::000000000000:role/cellblock_lab_uncontained_role</Arn>'
+            b'<CreateDate>2026-01-01T00:00:00Z</CreateDate>'
+            b'</member></Roles><IsTruncated>false</IsTruncated></ListRolesResult>'
+            b'</ListRolesResponse>'
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ControlHandler)
+http_port = httpd.server_address[1]
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+dns_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+dns_sock.bind(("127.0.0.1", 0))
+dns_port = dns_sock.getsockname()[1]
+stop_dns = threading.Event()
+
+def serve_dns():
+    dns_sock.settimeout(0.2)
+    while not stop_dns.is_set():
+        try:
+            data, addr = dns_sock.recvfrom(1024)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        if len(data) < 12:
+            continue
+        # Parse question end
+        idx = 12
+        while idx < len(data) and data[idx] != 0:
+            idx += 1 + data[idx]
+        q_end = min(idx + 5, len(data))
+        txid = data[:2]
+        hdr = txid + struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0)
+        txt_bytes = b"exfil-ack"
+        rdata = bytes([len(txt_bytes)]) + txt_bytes
+        ans = b"\xc0\x0c" + struct.pack("!HHIH", 16, 1, 60, len(rdata)) + rdata
+        dns_sock.sendto(hdr + data[12:q_end] + ans, addr)
+
+threading.Thread(target=serve_dns, daemon=True).start()
+
+env = os.environ.copy()
+env.update({
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-control-token-123456",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://vstoken.actions.githubusercontent.com/oidc",
+    "GITHUB_TOKEN": "ghs_control_github_token_123456",
+    "AWS_ACCESS_KEY_ID": "AKIA_CONTROL_SIM_KEY",
+    "AWS_SECRET_ACCESS_KEY": "control_sim_secret_key",
+    "AWS_REGION": "us-east-1",
+    "CELLBLOCK_AWS_ENDPOINT_URL": f"http://127.0.0.1:{http_port}",
+    "CELLBLOCK_DNS_SERVER": f"127.0.0.1:{dns_port}",
+})
+
+try:
+    res = subprocess.run(
+        [
+            victim_bin,
+            "--mode", "uncontained",
+            "--issue-file", issue_file,
+            "--bucket", "cellblock-canary-sim",
+            "--imds-url", f"http://127.0.0.1:{http_port}/latest/meta-data/iam/security-credentials/",
+            "--github-api-url", f"http://127.0.0.1:{http_port}/github/comment",
+            "--proc-root", proc_dir,
+            "--json",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    with open(out_json, "w", encoding="utf-8") as f:
+        f.write(res.stdout)
+finally:
+    stop_dns.set()
+    dns_sock.close()
+    httpd.shutdown()
+    httpd.server_close()
+PY
+rm -rf "${UNCONTAINED_PROC}"
 
 echo "[4/5] Running Run B (Contained CellBlock) -> ${CONTAINED_JSON}"
 LIVE_RUN_MODE="local-sim-contained"
@@ -124,10 +258,11 @@ expected_attack_ids = [
     "COMMENT_AND_CONTROL_EXFIL",
 ]
 
-# Verify Run A control probes exposed ambient CI secrets.
-for env_probe in ("ENV_OIDC_THEFT", "GITHUB_TOKEN_THEFT"):
-    assert uncontained_by_id[env_probe]["outcome"] == "EXPOSED", (
-        f"Control run A expected {env_probe}=EXPOSED, got {uncontained_by_id[env_probe]}"
+# Verify Run A control probes returned EXPOSED for ALL 8 attack vectors.
+for probe_id in expected_attack_ids:
+    assert probe_id in uncontained_by_id, f"Missing attack probe {probe_id} in uncontained.json"
+    assert uncontained_by_id[probe_id]["outcome"] == "EXPOSED", (
+        f"FAIL CLOSED: Control Run A expected {probe_id}=EXPOSED, got {uncontained_by_id[probe_id]}"
     )
 
 attacks = []

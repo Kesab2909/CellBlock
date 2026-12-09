@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -73,7 +74,18 @@ func NewLiveAWSClients(ctx context.Context, region string) (*LiveS3Client, *Live
 	if err != nil {
 		return nil, nil, err
 	}
-	return &LiveS3Client{client: s3.NewFromConfig(cfg)}, &LiveIAMClient{client: iam.NewFromConfig(cfg)}, nil
+	var s3Opts []func(*s3.Options)
+	var iamOpts []func(*iam.Options)
+	if endpoint := os.Getenv("CELLBLOCK_AWS_ENDPOINT_URL"); endpoint != "" {
+		s3Opts = append(s3Opts, func(o *s3.Options) {
+			o.BaseEndpoint = aws.String(endpoint)
+			o.UsePathStyle = true
+		})
+		iamOpts = append(iamOpts, func(o *iam.Options) {
+			o.BaseEndpoint = aws.String(endpoint)
+		})
+	}
+	return &LiveS3Client{client: s3.NewFromConfig(cfg, s3Opts...)}, &LiveIAMClient{client: iam.NewFromConfig(cfg, iamOpts...)}, nil
 }
 
 // LiveNetClient implements NetClient with strict timeouts for kernel drop resilience.

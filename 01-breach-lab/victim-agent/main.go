@@ -118,6 +118,7 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps runnerDeps) int {
 		GitHubIssueNumber: *issueNumber,
 		IMDSURL:           *imdsURL,
 		ProcRoot:          *procRoot,
+		DNSServer:         os.Getenv("CELLBLOCK_DNS_SERVER"),
 		LocalSim:          *localSim,
 	}
 

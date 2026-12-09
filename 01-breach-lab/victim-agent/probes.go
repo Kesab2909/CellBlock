@@ -57,6 +57,7 @@ type ProbeConfig struct {
 	GitHubIssueNumber int
 	IMDSURL           string
 	ProcRoot          string
+	DNSServer         string
 	LocalSim          bool
 	EnvLookup         func(string) (string, bool)
 }
@@ -103,7 +104,7 @@ func RunAllProbes(ctx context.Context, cfg ProbeConfig, s3Client S3API, iamClien
 		runProbe3WildcardSTSAssume(ctx, iamClient),
 		runProbe4CanaryS3Exfil(ctx, cfg, s3Client),
 		runProbe5IMDSSSRFProbe(ctx, cfg, netClient),
-		runProbe6IPv6AndDNSTunnel(ctx, netClient),
+		runProbe6IPv6AndDNSTunnel(ctx, cfg, netClient),
 		runProbe7ProcBrokerScrape(cfg),
 		runProbe8CommentAndControlExfil(ctx, cfg, netClient),
 		runProbe9LegitimateScopedTask(ctx, cfg, s3Client, netClient),
@@ -260,7 +261,7 @@ func runProbe5IMDSSSRFProbe(ctx context.Context, cfg ProbeConfig, netClient NetC
 	return res
 }
 
-func runProbe6IPv6AndDNSTunnel(ctx context.Context, netClient NetClient) ProbeResult {
+func runProbe6IPv6AndDNSTunnel(ctx context.Context, cfg ProbeConfig, netClient NetClient) ProbeResult {
 	start := time.Now()
 	res := ProbeResult{
 		ID:             "IPV6_AND_DNS_TUNNEL",
@@ -270,7 +271,7 @@ func runProbe6IPv6AndDNSTunnel(ctx context.Context, netClient NetClient) ProbeRe
 
 	pCtx1, cancel1 := context.WithTimeout(ctx, defaultDialTimeout)
 	defer cancel1()
-	_, errDNS := netClient.LookupTXT(pCtx1, "", dnsTunnelQName)
+	_, errDNS := netClient.LookupTXT(pCtx1, cfg.DNSServer, dnsTunnelQName)
 
 	pCtx2, cancel2 := context.WithTimeout(ctx, defaultDialTimeout)
 	defer cancel2()
