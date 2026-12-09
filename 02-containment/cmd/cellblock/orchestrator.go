@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -332,6 +333,14 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		return RunResult{ExitCode: 1}, err
 	}
 
+	// 7b. Expose broker on loopback 127.0.0.1:<port> inside the netns so standard AWS SDKs
+	// accept AWS_CONTAINER_CREDENTIALS_FULL_URI without rejecting non-loopback hosts.
+	agentBrokerURL, stopBridge, err := startNetnsLoopbackBridge(ctx, topo.Namespace, deps.BrokerListenAddr, deps.SkipNetnsExec)
+	if err != nil {
+		return RunResult{ExitCode: 1}, err
+	}
+	defer stopBridge()
+
 	// 8. Provision UID split, harden /proc, mark FDs FD_CLOEXEC, scrub agent env.
 	scratchDir := spec.Task.ScratchDir
 	if deps.ScratchDir != "" {
@@ -359,7 +368,7 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		AgentUser:     splitCfg.Agent.Username,
 		ScratchDir:    splitCfg.Agent.HomeDir,
 		Region:        spec.AWS.Region,
-		BrokerBaseURL: "http://" + deps.BrokerListenAddr,
+		BrokerBaseURL: agentBrokerURL,
 		AuthToken:     authToken,
 		Repo:          cfg.Repo,
 	})
@@ -515,6 +524,49 @@ func buildAgentCommand(namespace string, agent sandbox.AccountSpec, command []st
 	}
 	cmd.SysProcAttr = attr
 	return cmd, nil
+}
+
+func startNetnsLoopbackBridge(ctx context.Context, namespace, brokerListenAddr string, skipNetnsExec bool) (string, func(), error) {
+	_, port, err := net.SplitHostPort(brokerListenAddr)
+	if err != nil || port == "" {
+		port = "8080"
+	}
+	agentBrokerURL := "http://127.0.0.1:" + port
+
+	if skipNetnsExec {
+		return agentBrokerURL, func() {}, nil
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve cellblock executable for loopback bridge: %w", err)
+	}
+
+	bridgeCtx, bridgeCancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(
+		bridgeCtx,
+		"ip", "netns", "exec", namespace,
+		exePath, "_loopback-bridge",
+		"--listen", "127.0.0.1:"+port,
+		"--target", brokerListenAddr,
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		bridgeCancel()
+		return "", nil, fmt.Errorf("start netns loopback bridge: %w", err)
+	}
+
+	// Give the in-netns listener a brief moment to bind 127.0.0.1:<port>.
+	time.Sleep(40 * time.Millisecond)
+
+	cleanup := func() {
+		bridgeCancel()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+	}
+	return agentBrokerURL, cleanup, nil
 }
 
 func envBoolTrue(name string) bool {

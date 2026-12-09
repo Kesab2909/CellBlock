@@ -50,6 +50,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		return runCompilePolicy(rest, stdout, stderr)
 	case "verify-audit":
 		return runVerifyAudit(rest, stdout, stderr)
+	case "_loopback-bridge":
+		return runLoopbackBridge(rest, stderr)
 	case "launch", "broker", "verify-matrix":
 		return runStubSubcommand(subcmd, rest, stderr)
 	default:
