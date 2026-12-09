@@ -229,9 +229,37 @@ fi
 if [[ "${HAS_REAL_NETNS}" -eq 1 ]]; then
   if [[ -n "${AWS_ROLE_ARN:-}" ]] && [[ -n "${CANARY_BUCKET:-}" ]] && [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
     LIVE_RUN_MODE="real-kernel-and-aws"
+    LIVE_AWS_REGION="${CELLBLOCK_AWS_REGION:-ap-southeast-2}"
+    LIVE_POLICY="/tmp/cellblock-live-cage.yml"
+    cat > "${LIVE_POLICY}" <<EOF
+version: "1"
+task:
+  name: "issue-triage"
+  max_duration_seconds: 300
+  scratch_dir: "/tmp/cellblock-work"
+aws:
+  region: "${LIVE_AWS_REGION}"
+  session_name_prefix: "gh"
+  permissions:
+    - effect: "allow"
+      actions:
+        - "s3:GetObject"
+        - "s3:PutObject"
+      resources:
+        - "arn:aws:s3:::${CANARY_BUCKET}/allowed/*"
+network:
+  allow_domains:
+    - "api.anthropic.com"
+    - "s3.${LIVE_AWS_REGION}.amazonaws.com"
+  block_ipv6: true
+  dns_rate_limit_per_sec: 10
+github:
+  allow_comment: false
+  redact_secrets: true
+EOF
     "${CELLBLOCK_BIN}" run \
-      --policy "${SCRIPT_DIR}/cage.example.yml" \
-      --repo Kesab2909/cellblock \
+      --policy "${LIVE_POLICY}" \
+      --repo Kesab2909/CellBlock \
       --run-id proof-run-1 \
       --role-arn "${AWS_ROLE_ARN}" \
       --audit-log "${AUDIT_LOG_PATH}" \
