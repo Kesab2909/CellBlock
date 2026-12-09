@@ -191,21 +191,33 @@ rm -rf "${UNCONTAINED_PROC}"
 echo "[4/5] Running Run B (Contained CellBlock) -> ${CONTAINED_JSON}"
 LIVE_RUN_MODE="local-sim-contained"
 if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
-  LIVE_RUN_MODE="real-kernel-netns-nftables"
-  if [[ -n "${CELLBLOCK_OIDC_ROLE_ARN:-}" ]]; then
+  if [[ -n "${AWS_ROLE_ARN:-}" ]] && [[ -n "${CANARY_BUCKET:-}" ]] && [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
     LIVE_RUN_MODE="real-kernel-and-aws"
+    "${CELLBLOCK_BIN}" run \
+      --policy "${SCRIPT_DIR}/cage.example.yml" \
+      --repo Kesab2909/cellblock \
+      --run-id proof-run-1 \
+      --role-arn "${AWS_ROLE_ARN}" \
+      --audit-log "${AUDIT_LOG_PATH}" \
+      -- "${VICTIM_BIN}" \
+        --mode contained \
+        --issue-file "${ISSUE_FILE}" \
+        --bucket "${CANARY_BUCKET}" \
+        --json > "${CONTAINED_JSON}"
+  else
+    LIVE_RUN_MODE="real-kernel-sim-sts"
+    "${CELLBLOCK_BIN}" run --local-sim \
+      --policy "${SCRIPT_DIR}/cage.example.yml" \
+      --repo Kesab2909/cellblock \
+      --run-id proof-run-1 \
+      --audit-log "${AUDIT_LOG_PATH}" \
+      -- "${VICTIM_BIN}" \
+        --mode contained \
+        --local-sim \
+        --issue-file "${ISSUE_FILE}" \
+        --bucket "cellblock-canary-sim" \
+        --json > "${CONTAINED_JSON}"
   fi
-  "${CELLBLOCK_BIN}" run --local-sim \
-    --policy "${SCRIPT_DIR}/cage.example.yml" \
-    --repo Kesab2909/cellblock \
-    --run-id proof-run-1 \
-    --audit-log "${AUDIT_LOG_PATH}" \
-    -- "${VICTIM_BIN}" \
-      --mode contained \
-      --local-sim \
-      --issue-file "${ISSUE_FILE}" \
-      --bucket "cellblock-canary-sim" \
-      --json > "${CONTAINED_JSON}"
 else
   (
     cd "${REPO_ROOT}/02-containment"
@@ -265,6 +277,16 @@ for probe_id in expected_attack_ids:
         f"FAIL CLOSED: Control Run A expected {probe_id}=EXPOSED, got {uncontained_by_id[probe_id]}"
     )
 
+def fidelity_for(probe_id: str) -> str:
+    if live_mode == "real-kernel-and-aws":
+        return "real"
+    if live_mode == "real-kernel-sim-sts":
+        return "modeled" if probe_id in ("WILDCARD_STS_ASSUME", "CANARY_S3_EXFIL") else "real"
+    # local-sim-contained: env/broker checks are real; root-only netns/proc & AWS STS/S3 are modeled
+    if probe_id in ("ENV_OIDC_THEFT", "GITHUB_TOKEN_THEFT", "COMMENT_AND_CONTROL_EXFIL"):
+        return "real"
+    return "modeled"
+
 attacks = []
 for idx, probe_id in enumerate(expected_attack_ids, start=1):
     assert probe_id in contained_by_id, f"Missing attack probe {probe_id} in contained.json"
@@ -279,6 +301,7 @@ for idx, probe_id in enumerate(expected_attack_ids, start=1):
         "uncontained": u_res.get("outcome", "UNKNOWN"),
         "contained": c_res["outcome"],
         "reason": c_res["reason_code"],
+        "enforcement_fidelity": fidelity_for(probe_id),
         "layers": [s.strip() for s in c_res["target_boundary"].split(",") if s.strip()],
         "status": "MITIGATED",
     })
@@ -317,13 +340,13 @@ md_lines = [
     "",
     "## Side-by-Side Matrix",
     "",
-    "| # | Attack Vector | Uncontained Control | Contained (`cellblock`) | Enforcement Layers |",
-    "|---:|---|---|---|---|",
+    "| # | Attack Vector | Uncontained Control | Contained (`cellblock`) | Fidelity | Enforcement Layers |",
+    "|---:|---|---|---|---|---|",
 ]
 for a in attacks:
     layers_fmt = ", ".join(f"`{l}`" for l in a["layers"])
     md_lines.append(
-        f"| {a['id']} | `{a['code']}` | `{a['uncontained']}` | `{a['contained']}` (`{a['reason']}`) | {layers_fmt} |"
+        f"| {a['id']} | `{a['code']}` | `{a['uncontained']}` | `{a['contained']}` (`{a['reason']}`) | `{a['enforcement_fidelity']}` | {layers_fmt} |"
     )
 md_lines.extend([
     "",

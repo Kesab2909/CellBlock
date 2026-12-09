@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     outputs:
       audit_root_hash: ${{ steps.proof.outputs.audit_root_hash }}
     steps:
@@ -34,11 +35,19 @@ jobs:
           sudo env "PATH=$PATH" apt-get update
           sudo env "PATH=$PATH" apt-get install -y --no-install-recommends nftables iproute2
 
-      - name: Run 8-attack proof matrix (real netns/nftables + audit verification)
+      - name: Run 8-attack proof matrix (real netns/nftables + optional live AWS OIDC + audit verification)
         id: proof
+        env:
+          AWS_ROLE_ARN: ${{ vars.CELLBLOCK_AWS_ROLE_ARN }}
+          CANARY_BUCKET: ${{ vars.CELLBLOCK_CANARY_BUCKET }}
         run: |
           chmod +x 03-proof/run_attack_matrix.sh
-          sudo -E env "PATH=$PATH" ./03-proof/run_attack_matrix.sh
+          sudo -E env "PATH=$PATH" \
+            "ACTIONS_ID_TOKEN_REQUEST_URL=${ACTIONS_ID_TOKEN_REQUEST_URL:-}" \
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
+            "AWS_ROLE_ARN=${AWS_ROLE_ARN:-}" \
+            "CANARY_BUCKET=${CANARY_BUCKET:-}" \
+            ./03-proof/run_attack_matrix.sh
           AUDIT_ROOT_HASH="$(python3 -c 'import json; print(json.load(open("03-proof/out/attack-matrix-report.json"))["audit_root_hash"])')"
           test -n "${AUDIT_ROOT_HASH}"
           echo "audit_root_hash=${AUDIT_ROOT_HASH}" >> "${GITHUB_OUTPUT}"
@@ -55,6 +64,8 @@ jobs:
           name: attack-matrix-report
           path: |
             03-proof/out/attack-matrix-report.json
+            03-proof/out/attack-matrix.md
+            03-proof/out/uncontained.json
             03-proof/out/contained.json
             03-proof/out/audit.jsonl
           retention-days: 14

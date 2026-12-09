@@ -46,7 +46,11 @@ func TestGitHubWorkflows_EnforceZeroTrustHardening(t *testing.T) {
 
 			// Verify raw YAML does not contain dangerous write permissions anywhere.
 			rawStr := string(raw)
-			for _, forbidden := range []string{"id-token: write", "contents: write", "write-all"} {
+			forbiddenPerms := []string{"contents: write", "write-all"}
+			if wfName == "ci.yml" {
+				forbiddenPerms = append(forbiddenPerms, "id-token: write")
+			}
+			for _, forbidden := range forbiddenPerms {
 				if strings.Contains(rawStr, forbidden) {
 					t.Fatalf("%s contains forbidden permission %q", wfName, forbidden)
 				}
@@ -68,7 +72,7 @@ func TestGitHubWorkflows_EnforceZeroTrustHardening(t *testing.T) {
 
 			for jobID, job := range doc.Jobs {
 				for scope, level := range job.Permissions {
-					if level == "write" {
+					if level == "write" && !(wfName == "proof-matrix.yml" && scope == "id-token") {
 						t.Fatalf("%s job %q grants write permission %s: %s", wfName, jobID, scope, level)
 					}
 				}
