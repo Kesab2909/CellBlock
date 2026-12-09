@@ -48,6 +48,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		return runExecuteSubcommand(rest, stdout, stderr)
 	case "compile-policy":
 		return runCompilePolicy(rest, stdout, stderr)
+	case "verify-audit":
+		return runVerifyAudit(rest, stdout, stderr)
 	case "launch", "broker", "verify-matrix":
 		return runStubSubcommand(subcmd, rest, stderr)
 	default:
@@ -246,5 +248,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  run             Execute a contained workload in netns/UID/DNS/broker isolation")
 	fmt.Fprintln(w, "  validate        Validate cage.yml and print compiled AWS STS session policy")
 	fmt.Fprintln(w, "  compile-policy  Compile containment policy into eBPF/sandbox rules")
+	fmt.Fprintln(w, "  verify-audit    Verify SHA-256 hash chain and secret-leak absence in audit.jsonl")
 	fmt.Fprintln(w, "  version         Print cellblock version")
 }

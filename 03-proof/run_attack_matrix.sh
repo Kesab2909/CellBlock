@@ -59,6 +59,11 @@ if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1; then
     ' > "${OUT_DIR}/live-run.log" 2>&1 || true
 fi
 
+if [[ -f "${OUT_DIR}/audit.jsonl" ]]; then
+  echo "      Verifying cryptographic audit chain -> ${OUT_DIR}/audit.jsonl"
+  "${CELLBLOCK_BIN}" verify-audit --file "${OUT_DIR}/audit.jsonl"
+fi
+
 echo "[4/4] Generating 8-attack proof report -> ${REPORT_PATH}"
 python3 - <<'PY' "${REPORT_PATH}" "${OUT_DIR}/validate-policy.json" "${OUT_DIR}/victim-agent-probes.log" "${OUT_DIR}/containment-suite.log" "${LIVE_RUN_MODE}"
 import json, sys, datetime

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/Kesab2909/cellblock/02-containment/netns"
 	"github.com/Kesab2909/cellblock/02-containment/policy"
 	"github.com/Kesab2909/cellblock/02-containment/sandbox"
+	"github.com/Kesab2909/cellblock/02-containment/telemetry"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
@@ -71,16 +74,48 @@ type RunResult struct {
 	PolicySHA256    string        `json:"policy_sha256"`
 	RoleSessionName string        `json:"role_session_name"`
 	Namespace       string        `json:"namespace"`
+	FinalAuditHash  string        `json:"final_audit_hash,omitempty"`
 }
 
-type runCompletedAudit struct {
-	Timestamp    string `json:"ts"`
-	Event        string `json:"event"`
-	ExitCode     int    `json:"exit_code"`
-	TimedOut     bool   `json:"timed_out"`
-	DurationMS   int64  `json:"duration_ms"`
-	PolicySHA256 string `json:"policy_sha256"`
-	Namespace    string `json:"namespace,omitempty"`
+type chainedAuditSink struct {
+	mu  sync.Mutex
+	cw  *telemetry.ChainedWriter
+	buf bytes.Buffer
+}
+
+func (s *chainedAuditSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := s.buf.Write(p); err != nil {
+		return 0, err
+	}
+	for {
+		line, err := s.buf.ReadBytes('\n')
+		if err != nil {
+			// Put incomplete line back in buffer until newline arrives.
+			if len(line) > 0 {
+				s.buf.Write(line)
+			}
+			break
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		event := "AUDIT_EVENT"
+		var meta struct {
+			Event string `json:"event"`
+		}
+		if json.Unmarshal(trimmed, &meta) == nil && strings.TrimSpace(meta.Event) != "" {
+			event = meta.Event
+		}
+		if _, appErr := s.cw.Append(event, json.RawMessage(trimmed)); appErr != nil {
+			// Fallback if payload wasn't valid JSON.
+			_, _ = s.cw.Append(event, map[string]string{"raw": string(trimmed)})
+		}
+	}
+	return len(p), nil
 }
 
 // GenerateAuthToken generates a 64-character cryptographically random hex token.
@@ -134,6 +169,17 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		return RunResult{ExitCode: 1}, fmt.Errorf("compile policy: %w", err)
 	}
 
+	cw, err := telemetry.NewChainedWriter(cfg.AuditWriter, cfg.RunID)
+	if err != nil {
+		return RunResult{ExitCode: 1}, fmt.Errorf("init audit writer: %w", err)
+	}
+	auditSink := &chainedAuditSink{cw: cw}
+	_, _ = cw.Append("RUN_STARTED", map[string]any{
+		"repo":              cfg.Repo,
+		"policy_sha256":     compiled.PolicySHA256,
+		"role_session_name": compiled.RoleSessionName,
+	})
+
 	// 2. Generate ephemeral per-run container authorization token.
 	authToken, err := GenerateAuthToken()
 	if err != nil {
@@ -178,7 +224,7 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		Enforce:       true,
 		RequireBPF:    cfg.RequireBPF,
 		Backend:       deps.BPFBackend,
-		AuditWriter:   cfg.AuditWriter,
+		AuditWriter:   auditSink,
 	})
 	if err != nil {
 		return RunResult{ExitCode: 1}, fmt.Errorf("init eBPF controller: %w", err)
@@ -196,7 +242,7 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		RateLimitPerSec: spec.Network.DNSRateLimitPerSec,
 		BlockIPv6:       spec.IsIPv6Blocked(),
 		Upstream:        deps.DNSUpstream,
-		AuditWriter:     cfg.AuditWriter,
+		AuditWriter:     auditSink,
 		OnResolve: func(domain string, records []dns.ResolvedIP) error {
 			if err := fw.AllowResolvedIPs(ctx, records); err != nil {
 				return err
@@ -236,7 +282,7 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 			GitHubToken:   ghToken,
 			Repo:          cfg.Repo,
 			APIBaseURL:    deps.GitHubAPIBaseURL,
-			AuditWriter:   cfg.AuditWriter,
+			AuditWriter:   auditSink,
 		})
 		if perr != nil {
 			return RunResult{ExitCode: 1}, fmt.Errorf("init GitHub comment proxy: %w", perr)
@@ -250,7 +296,7 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		SessionName:    compiled.RoleSessionName,
 		CredsProvider:  minter,
 		CommentHandler: commentHandler,
-		AuditWriter:    cfg.AuditWriter,
+		AuditWriter:    auditSink,
 	})
 	if err != nil {
 		return RunResult{ExitCode: 1}, fmt.Errorf("init broker server: %w", err)
@@ -339,7 +385,14 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		RoleSessionName: compiled.RoleSessionName,
 		Namespace:       topo.Namespace,
 	}
-	emitRunCompletedAudit(cfg.AuditWriter, result)
+	_, _ = cw.Append("RUN_COMPLETED", map[string]any{
+		"exit_code":     result.ExitCode,
+		"timed_out":     result.TimedOut,
+		"duration_ms":   result.Duration.Milliseconds(),
+		"policy_sha256": result.PolicySHA256,
+		"namespace":     result.Namespace,
+	})
+	result.FinalAuditHash = cw.FinalHash()
 
 	return result, wdErr
 }
@@ -417,26 +470,6 @@ func waitForBrokerHealthz(ctx context.Context, listenAddr string, errCh <-chan e
 		time.Sleep(15 * time.Millisecond)
 	}
 	return fmt.Errorf("broker server failed /healthz readiness check at %s", healthURL)
-}
-
-func emitRunCompletedAudit(w io.Writer, res RunResult) {
-	if w == nil || w == io.Discard {
-		return
-	}
-	rec := runCompletedAudit{
-		Timestamp:    time.Now().UTC().Format(time.RFC3339Nano),
-		Event:        "RUN_COMPLETED",
-		ExitCode:     res.ExitCode,
-		TimedOut:     res.TimedOut,
-		DurationMS:   res.Duration.Milliseconds(),
-		PolicySHA256: res.PolicySHA256,
-		Namespace:    res.Namespace,
-	}
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return
-	}
-	_, _ = w.Write(append(line, '\n'))
 }
 
 type localSimOIDCProvider struct{}
