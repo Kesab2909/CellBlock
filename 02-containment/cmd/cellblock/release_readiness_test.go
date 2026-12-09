@@ -26,7 +26,6 @@ func TestReleaseReadiness_DocsLinksAndArtifacts(t *testing.T) {
 		"docs/DEPLOYMENT.md",
 		"03-proof/attack-matrix.md",
 		"03-proof/VERIFIED.md",
-		"03-proof/sample-output.json",
 		"03-proof/cloudtrail/sanitized-events.json",
 		"03-proof/cage.example.yml",
 		"03-proof/run_attack_matrix.sh",
@@ -48,7 +47,6 @@ func TestReleaseReadiness_DocsLinksAndArtifacts(t *testing.T) {
 	}
 
 	jsonArtifacts := []string{
-		"03-proof/sample-output.json",
 		"03-proof/cloudtrail/sanitized-events.json",
 	}
 	for _, jsonRel := range jsonArtifacts {

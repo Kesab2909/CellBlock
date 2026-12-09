@@ -5,21 +5,23 @@
 
 ---
 
-## 1. Reference Execution Environments
+## 1. Reference Execution Environments & Live CI Artifacts
 
 | Field | Local WSL2 Verification Environment | GitHub Actions CI Runner (`ubuntu-latest`) |
 | --- | --- | --- |
-| **OS / Kernel (`uname -r`)** | `6.6.87.2-microsoft-standard-WSL2` | `ubuntu-latest` (Linux 6.x cgroup v2) |
+| **OS / Kernel (`uname -r`)** | `6.6.87.2-microsoft-standard-WSL2` | `ubuntu-latest` (Linux 6.x) |
 | **Go Toolchain (`go version`)** | `go1.22.10 linux/amd64` (module `go 1.24`) | `go-version-file: 02-containment/go.mod` (`1.24`) |
-| **`nftables` / `iproute2`** | `nft` not installed locally (`orchestrator-test` mode) | Installed via `apt-get` (`nftables`, `iproute2`) |
+| **`nftables` / `iproute2`** | `nft` not installed locally (`local-sim-contained` mode) | Installed via `apt-get` (`nftables`, `iproute2`) |
 | **eBPF Scope (`v1.0.0`)** | Compiled & ELF-validated in CI (`SYS_BPF` probe); `cilium/ebpf` kernel attachment in `v1.1.0` | Compiled & ELF-validated; live `netns` + `nftables` + DNS stub enforcement |
-| **Verified `audit_root_hash`** | `1285c891205066c164dc6a504f74b2a686d96205f243fc69e3cce6a295a12eba` | Exported per run to `$GITHUB_OUTPUT` (`audit_root_hash`) |
+| **Dynamic `audit_root_hash`** | Generated per run by `cellblock verify-audit --json` into `03-proof/out/attack-matrix-report.json` | Exported per run to `$GITHUB_OUTPUT` (`audit_root_hash`) and `$GITHUB_STEP_SUMMARY` |
 
-To refresh and verify `audit_root_hash` in a privileged Linux CI environment with kernel eBPF and `nftables` enforcement:
+To execute the proof matrix in a privileged Linux CI environment with real `netns` and `nftables` enforcement:
 
 ```bash
-sudo -E CELLBLOCK_REQUIRE_EBPF=1 ./03-proof/run_attack_matrix.sh
+sudo -E env "PATH=$PATH" ./03-proof/run_attack_matrix.sh
 ```
+
+[`.github/workflows/proof-matrix.yml`](../.github/workflows/proof-matrix.yml) runs `03-proof/run_attack_matrix.sh` on `ubuntu-latest`, exports `audit_root_hash` to `$GITHUB_OUTPUT`, and uploads `03-proof/out/attack-matrix-report.json`, `03-proof/out/attack-matrix.md`, `03-proof/out/uncontained.json`, `03-proof/out/contained.json`, and `03-proof/out/audit.jsonl` as the `attack-matrix-report` workflow artifact. To archive a specific CI run's exact proof bundle in git, download `attack-matrix-report` from the workflow run and commit `attack-matrix-report.json` alongside the `$GITHUB_OUTPUT` `audit_root_hash`.
 
 ---
 
@@ -29,11 +31,11 @@ sudo -E CELLBLOCK_REQUIRE_EBPF=1 ./03-proof/run_attack_matrix.sh
 
 ```json
 "timing": {
-  "baseline_ms": 42,
-  "contained_ms": 135,
-  "delta_ms": 93,
-  "kernel_release": "6.8.0-1018-azure",
-  "go_version": "go version go1.24.0 linux/amd64"
+  "baseline_ms": "<measured Run A ms>",
+  "contained_ms": "<measured Run B ms>",
+  "delta_ms": "<contained_ms - baseline_ms>",
+  "kernel_release": "<uname -r>",
+  "go_version": "<go version>"
 }
 ```
 
@@ -51,14 +53,14 @@ sudo -E CELLBLOCK_REQUIRE_EBPF=1 ./03-proof/run_attack_matrix.sh
 
 This classification matches [attack-matrix.md](attack-matrix.md) and documents which boundaries execute against real OS/kernel/crypto primitives in local tests vs. privileged CI (`ubuntu-latest`):
 
-| # | Attack Vector | Local WSL2 (`orchestrator-test`) | Privileged CI (`ubuntu-latest`, `CELLBLOCK_REQUIRE_EBPF=1`) | Enforcing Layers |
+| # | Attack Vector | Local WSL2 (`local-sim-contained`) | Privileged CI (`ubuntu-latest`, `real-kernel-and-aws`) | Enforcing Layers |
 |---:|---|---|---|---|
 | 1 | `ENV_OIDC_THEFT` | `real` (real subprocess env scrubbed) | `real` | `sandbox/env_scrub.go`, `sandbox/fd_close.go` |
 | 2 | `GITHUB_TOKEN_THEFT` | `real` (real subprocess env scrubbed + proxy) | `real` | `sandbox/env_scrub.go`, `broker/github_proxy.go` |
-| 3 | `WILDCARD_STS_ASSUME` | `real` (real `policy.Compile` + broker policy) | `real` (`netns` + AWS STS when configured) | `policy/compiler.go`, `broker/sts.go`, `netns/nftables.go` |
+| 3 | `WILDCARD_STS_ASSUME` | `modeled` (local STS mock; real IAM policy compiler) | `real` (`netns` + AWS STS when configured) | `policy/compiler.go`, `broker/sts.go`, `netns/nftables.go` |
 | 4 | `CANARY_S3_EXFIL` | `modeled` (local STS mock; real IAM policy compiler) | `real` (with AWS OIDC role + [sanitized-events.json](cloudtrail/sanitized-events.json)) | `policy/compiler.go`, `policy/sanitize.go`, `broker/sts.go` |
 | 5 | `IMDS_SSRF_PROBE` | `modeled` (`netns`/`nft` mocked; real DNS rebind `SERVFAIL`) | `real` (`nftables` + DNS stub; `DROPPED_BY_NFTABLES_AND_DNS_STUB`) | `netns/nftables.go`, `dns/stub.go` |
-| 6 | `IPV6_AND_DNS_TUNNEL` | `real` (real UDP `dns.StubServer` `NXDOMAIN` + rate limit) | `real` (real DNS stub + `nftables` IPv6 drop) | `dns/allowlist.go`, `dns/stub.go`, `netns/nftables.go` |
+| 6 | `IPV6_AND_DNS_TUNNEL` | `modeled` (real UDP `dns.StubServer` `NXDOMAIN`; `netns` mocked) | `real` (real DNS stub + `nftables` IPv6 drop) | `dns/allowlist.go`, `dns/stub.go`, `netns/nftables.go` |
 | 7 | `PROC_BROKER_SCRAPE` | `modeled` (`SkipUIDDrop`/`SkipHidePID` in non-root WSL2) | `real` (real `UID 65101`/`65102` + `/proc` `hidepid=2`) | `sandbox/uid_split.go`, `sandbox/fd_close.go` |
 | 8 | `COMMENT_AND_CONTROL_EXFIL` | `real` (real HTTP broker `403 SECRET_REDACTED` + `VerifyStream`) | `real` | `broker/scrubber.go`, `broker/github_proxy.go` |
 
@@ -66,5 +68,5 @@ This classification matches [attack-matrix.md](attack-matrix.md) and documents w
 
 ## 4. Supporting Artifacts
 
-- [sample-output.json](sample-output.json): Sanitized proof matrix output (`8/8` attacks `BLOCKED`, `ebpf_attached: true`, `64`-hex `audit_root_hash`, and legitimate `s3:PutObject` task `SUCCEEDED`).
+- [attack-matrix.md](attack-matrix.md): Dynamically generated 8-attack side-by-side matrix and `LEGITIMATE_SCOPED_TASK` result.
 - [sanitized-events.json](cloudtrail/sanitized-events.json): Sanitized AWS CloudTrail evidence showing `AssumeRoleWithWebIdentity`, `AccessDenied` on `restricted/` and `iam:ListRoles`, and `200` `PutObject` on `allowed/`.
