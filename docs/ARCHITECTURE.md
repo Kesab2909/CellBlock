@@ -55,13 +55,10 @@ Every contained execution in `02-containment/cmd/cellblock/orchestrator.go` foll
    - Permits only `10.200.1.1:53` (DNS stub), `10.200.1.1:8080` (broker), and IPs dynamically inserted into the `allowed_ipv4` set with TTL expiration.
    - Registers `defer fw.Teardown(...)`.
 
-5. **Pure-Go Zero-CGO eBPF Controller (`bpf.NewController`)**
-   - Loads compiled ELF bytecode (`02-containment/bpf/egress_monitor.bpf.o`, built with `clang -O2 -g -target bpf -Wall -Werror`) using pure Go without CGO.
-   - Attaches three kernel hooks:
-     - `SEC("cgroup/connect4")`: Enforces IPv4 egress against `allowed_ipv4` LRU map and broker IP.
-     - `SEC("cgroup/connect6")`: Blocks IPv6 egress when `BlockIPv6` is enabled.
-     - `SEC("tracepoint/sched/sched_process_exec")`: Emits process execution telemetry via the `events` ring buffer.
-   - Supports graceful fallback when running unprivileged unless `--require-bpf` (`RequireBPF: true`) is set.
+5. **Pure-Go eBPF ELF Validation & `SYS_BPF` Probe (`bpf.NewController`)**
+   - Loads compiled ELF bytecode (`02-containment/bpf/egress_monitor.bpf.o`, built with `clang -O2 -g -target bpf -Wall -Werror`) using pure Go without CGO, probing `SYS_BPF` and validating ELF sections (`SEC("cgroup/connect4")`, `SEC("cgroup/connect6")`, `SEC("tracepoint/sched/sched_process_exec")`).
+   - Live kernel/network enforcement in `v1.0.0` is performed by Linux `netns` + default-drop `nftables` + the broker DNS stub; live `cilium/ebpf` kernel cgroup attachment is scheduled for `v1.1.0`.
+   - Supports graceful fallback when running unprivileged unless `--require-ebpf` (`RequireBPF: true`) is set.
    - Registers `defer bpfCtrl.Close()`.
 
 6. **Authoritative FQDN-Allowlisted DNS Stub (`dns.NewStubServer`)**

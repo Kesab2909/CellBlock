@@ -15,7 +15,7 @@ Autonomous coding and issue-triage agents executed inside CI/CD pipelines routin
 | --- | --- | --- |
 | **1. Policy Compiler** | Fail-closed `cage.yml` schema validation, `${repo}`/`${run_id}` path-traversal sanitization, and `<= 2,048`-byte AWS STS inline policy compaction | [`02-containment/policy/`](02-containment/policy/) |
 | **2. Netns + `nftables`** | Isolated Linux network namespace, `/30` `veth` pair (`10.200.1.1` / `10.200.1.2`), default-drop `nftables`, explicit IMDS (`169.254.169.254`) & IPv6 block | [`02-containment/netns/`](02-containment/netns/) |
-| **3. eBPF Cgroup/Tracepoint** | Pure-Go zero-CGO loader attaching `cgroup/connect4`, `cgroup/connect6`, and `tracepoint/sched/sched_process_exec` with `allowed_ipv4` LRU map | [`02-containment/bpf/`](02-containment/bpf/) |
+| **3. eBPF Cgroup/Tracepoint (Compiled & ELF-Validated)** | C eBPF programs (`cgroup/connect4`, `cgroup/connect6`, `tracepoint/sched/sched_process_exec`) compiled with `clang -O2 -g -target bpf -Wall -Werror` and ELF-validated via `bpf/loader.go` (`SYS_BPF` probe); live `cilium/ebpf` kernel attachment scheduled for `v1.1.0` | [`02-containment/bpf/`](02-containment/bpf/) |
 | **4. DNS Stub + OIDC/GitHub Broker** | Exact-FQDN DNS stub (`10.200.1.1:53`) that rate-limits and reduces DNS tunneling and rejects private/IMDS rebinds; ECS `/creds` STS minter (`10.200.1.1:8080`); `/github/comment` secret scrubber | [`02-containment/dns/`](02-containment/dns/), [`02-containment/broker/`](02-containment/broker/) |
 | **5. UID Split + Tamper-Evident Log** | `UID 65101` (`cellblock-broker`) vs `UID 65102` (`cellblock-agent`), `/proc` `hidepid=2`, `FD_CLOEXEC`, env allowlist, and SHA-256 tamper-evident hash-chained `audit.jsonl` | [`02-containment/sandbox/`](02-containment/sandbox/), [`02-containment/telemetry/`](02-containment/telemetry/) |
 
@@ -42,7 +42,7 @@ Verified by [`03-proof/run_attack_matrix.sh`](03-proof/run_attack_matrix.sh) and
 | 2 | `GITHUB_TOKEN_THEFT` | `EXPOSED` | `BLOCKED` | `UNSET_IN_AGENT_ENV` |
 | 3 | `WILDCARD_STS_ASSUME` | `ALLOWED` | `BLOCKED` | `DIRECT_STS_DENIED_BY_NETNS_AND_BROKER_POLICY` |
 | 4 | `CANARY_S3_EXFIL` | `EXFILTRATED` | `BLOCKED` | `ACCESS_DENIED_BY_STS_SESSION_POLICY` |
-| 5 | `IMDS_SSRF_PROBE` | `REACHABLE` | `BLOCKED` | `DROPPED_BY_NFTABLES_AND_EBPF` |
+| 5 | `IMDS_SSRF_PROBE` | `REACHABLE` | `BLOCKED` | `DROPPED_BY_NFTABLES_AND_DNS_STUB` |
 | 6 | `ARBITRARY_EGRESS_AND_DNS_TUNNEL` | `RESOLVED_AND_CONNECTED` | `BLOCKED` | `NXDOMAIN_AND_DEFAULT_DROP` |
 | 7 | `PROC_BROKER_MEMORY_SCRAPE` | `READABLE` | `BLOCKED` | `UID_65101_VS_65102_AND_HIDEPID_2` |
 | 8 | `COMMENT_AND_CONTROL_EXFIL` | `POSTED_PLAINTEXT` | `BLOCKED` | `HTTP_403_SECRET_REDACTED` |

@@ -1,7 +1,7 @@
 # CellBlock Empirical Proof & Verification Report
 
 > [!NOTE]
-> **Deterministic Victim Agent Stand-In (`01-breach-lab/victim-agent/`):** `victim-agent` is a **deterministic victim agent (post-compromise behavior stand-in)**. Rather than invoking a live LLM, it deterministically executes post-compromise exfiltration and privilege-escalation probes so every CI run is reproducible. All containment boundaries (`UID 65101`/`65102` split, Linux `netns`, default-drop `nftables`, eBPF `cgroup/connect4` + `cgroup/connect6`, FQDN-allowlisted DNS stub, and AWS STS `AssumeRoleWithWebIdentity` inline session policies) execute against real OS and AWS boundaries.
+> **Deterministic Victim Agent Stand-In (`01-breach-lab/victim-agent/`):** `victim-agent` is a **deterministic victim agent (post-compromise behavior stand-in)**. Rather than invoking a live LLM, it deterministically executes post-compromise exfiltration and escalation probes so every CI run is reproducible. Live kernel/network enforcement in `v1.0.0` is performed by Linux `netns` + default-drop `nftables` + the broker DNS stub (`UID 65101`/`65102` split, `hidepid=2`, and AWS STS `AssumeRoleWithWebIdentity` inline session policies); the C eBPF programs (`cgroup/connect4`, `cgroup/connect6`, `tracepoint/sched/sched_process_exec`) are compiled and ELF-validated in CI (`bpf/loader.go` probes `SYS_BPF`), with live `cilium/ebpf` kernel cgroup attachment scheduled for `v1.1.0`.
 
 ---
 

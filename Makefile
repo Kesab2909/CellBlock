@@ -7,7 +7,7 @@ build:
 	cd 02-containment && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../bin/cellblock ./cmd/cellblock
 	cd 01-breach-lab/victim-agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../bin/victim-agent .
 
-test:
+test: build-bpf
 	cd 01-breach-lab/victim-agent && go test -race -count=1 -v ./...
 	cd 02-containment && go test -race -count=1 -v ./...
 

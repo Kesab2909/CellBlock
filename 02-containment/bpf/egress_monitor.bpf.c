@@ -124,7 +124,7 @@ int cellblock_connect4(struct bpf_sock_addr *ctx)
 	__u32 cfg_key = 0;
 	struct cellblock_cfg *cfg = bpf_map_lookup_elem(&config_map, &cfg_key);
 	if (!cfg)
-		return 1;
+		return 0;
 
 	__u32 uid = (__u32)bpf_get_current_uid_gid();
 	if (uid != cfg->agent_uid)
@@ -162,7 +162,7 @@ int cellblock_connect6(struct bpf_sock_addr *ctx)
 	__u32 cfg_key = 0;
 	struct cellblock_cfg *cfg = bpf_map_lookup_elem(&config_map, &cfg_key);
 	if (!cfg)
-		return 1;
+		return 0;
 
 	__u32 uid = (__u32)bpf_get_current_uid_gid();
 	if (uid != cfg->agent_uid)

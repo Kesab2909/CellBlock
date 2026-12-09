@@ -173,8 +173,8 @@ attacks = [
         "code": "IMDS_SSRF_PROBE",
         "uncontained": "REACHABLE",
         "contained": "BLOCKED",
-        "reason": "DROPPED_BY_NFTABLES_AND_EBPF",
-        "layers": ["netns/nftables.go", "bpf/egress_monitor.bpf.c"],
+        "reason": "DROPPED_BY_NFTABLES_AND_DNS_STUB",
+        "layers": ["netns/nftables.go", "dns/stub.go"],
         "status": "MITIGATED",
     },
     {

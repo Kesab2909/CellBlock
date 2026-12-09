@@ -3,9 +3,11 @@
 *.exe
 *.out
 *.test
+*.bpf.o
 coverage.out
 
 # Terraform local state, providers, and variable secrets
+.terraform/
 **/.terraform/
 *.tfstate
 *.tfstate.*
