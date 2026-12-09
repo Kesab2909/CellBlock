@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go"
 )
 
 const (
@@ -141,7 +142,11 @@ func (m *CredentialMinter) GetCredentials(ctx context.Context) (*ECSCredentialsR
 
 	out, err := m.stsClient.AssumeRoleWithWebIdentity(ctx, input)
 	if err != nil {
-		// Return a sanitized error so WebIdentityToken or credential fields are never echoed.
+		// Return a sanitized error with AWS API error code/message; never echo WebIdentityToken or credentials.
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) {
+			return nil, fmt.Errorf("sts AssumeRoleWithWebIdentity failed (%s): %s", apiErr.ErrorCode(), apiErr.ErrorMessage())
+		}
 		return nil, errors.New("sts AssumeRoleWithWebIdentity call failed")
 	}
 	if out == nil || out.Credentials == nil {
