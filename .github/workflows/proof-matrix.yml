@@ -42,7 +42,7 @@ jobs:
           CANARY_BUCKET: ${{ vars.CELLBLOCK_CANARY_BUCKET }}
         run: |
           chmod +x 03-proof/run_attack_matrix.sh
-          sudo -E env "PATH=$PATH" \
+          sudo env "PATH=$PATH" \
             "ACTIONS_ID_TOKEN_REQUEST_URL=${ACTIONS_ID_TOKEN_REQUEST_URL:-}" \
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
             "AWS_ROLE_ARN=${AWS_ROLE_ARN:-}" \

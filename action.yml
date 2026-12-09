@@ -75,7 +75,12 @@ runs:
         if [[ "${INPUT_REQUIRE_EBPF}" == "true" ]]; then
           REQUIRE_EBPF_FLAG="--require-ebpf"
         fi
-        sudo -E env "PATH=$PATH" /usr/local/bin/cellblock run \
+        sudo env "PATH=$PATH" \
+          "ACTIONS_ID_TOKEN_REQUEST_URL=${ACTIONS_ID_TOKEN_REQUEST_URL:-}" \
+          "ACTIONS_ID_TOKEN_REQUEST_TOKEN=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
+          "AWS_REGION=${AWS_REGION:-}" \
+          "GITHUB_TOKEN=${GITHUB_TOKEN:-}" \
+          /usr/local/bin/cellblock run \
           --policy "${INPUT_CAGE_FILE}" \
           --repo "${GITHUB_REPOSITORY:-local/repo}" \
           --run-id "${GITHUB_RUN_ID:-local-0}-${INPUT_TASK_NAME}" \

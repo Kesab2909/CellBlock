@@ -16,6 +16,14 @@ ISSUE_FILE="/tmp/cellblock-proof-issue.md"
 mkdir -p "${OUT_DIR}"
 rm -f "${AUDIT_LOG_PATH}" "${OUT_DIR}/verify-audit.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}"
 
+fix_out_permissions() {
+  if [[ -n "${SUDO_UID:-}" ]] && [[ -d "${OUT_DIR}" ]]; then
+    chown -R "${SUDO_UID}:${SUDO_GID:-${SUDO_UID}}" "${OUT_DIR}" || true
+    chmod -R u+rwX,go+rX "${OUT_DIR}" || true
+  fi
+}
+trap fix_out_permissions EXIT
+
 now_ms() {
   local ts
   ts="$(date +%s%3N 2>/dev/null || true)"
@@ -204,7 +212,21 @@ BASELINE_MS=$((BASELINE_END_MS - BASELINE_START_MS))
 echo "[4/5] Running Run B (Contained CellBlock) -> ${CONTAINED_JSON}"
 CONTAINED_START_MS="$(now_ms)"
 LIVE_RUN_MODE="local-sim-contained"
-if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+HAS_REAL_NETNS=0
+if [[ "$(id -u)" -eq 0 ]] && command -v ip >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+  PROBE_NS="cb-probe-$$"
+  if ip netns add "${PROBE_NS}" >/dev/null 2>&1; then
+    ip netns del "${PROBE_NS}" >/dev/null 2>&1 || true
+    HAS_REAL_NETNS=1
+  fi
+fi
+
+if [[ "${CELLBLOCK_REQUIRE_NETNS:-0}" == "1" ]] && [[ "${HAS_REAL_NETNS}" -ne 1 ]]; then
+  echo "error: CELLBLOCK_REQUIRE_NETNS=1 requires CLONE_NEWNET (ip netns add) capability" >&2
+  exit 1
+fi
+
+if [[ "${HAS_REAL_NETNS}" -eq 1 ]]; then
   if [[ -n "${AWS_ROLE_ARN:-}" ]] && [[ -n "${CANARY_BUCKET:-}" ]] && [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
     LIVE_RUN_MODE="real-kernel-and-aws"
     "${CELLBLOCK_BIN}" run \
