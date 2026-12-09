@@ -265,6 +265,9 @@ func validatePermissionStatement(idx int, stmt *PermissionStatement) error {
 		return fmt.Errorf("invalid aws.permissions[%d].actions: at least one action is required", idx)
 	}
 	for j, action := range stmt.Actions {
+		if strings.Contains(action, "*") {
+			return fmt.Errorf("invalid aws.permissions[%d].actions[%d] %q: wildcard actions are forbidden", idx, j, action)
+		}
 		if !iamActionRe.MatchString(action) {
 			return fmt.Errorf("invalid aws.permissions[%d].actions[%d] %q: must match %s", idx, j, action, iamActionRe.String())
 		}
@@ -315,6 +318,9 @@ func validateARN(arn string) error {
 	}
 	if parts[5] == "" {
 		return errors.New("ARN resource section must not be empty")
+	}
+	if parts[5] == "*" || strings.HasPrefix(parts[5], "*/") {
+		return errors.New("ARN resource section must not be a bare wildcard")
 	}
 	return nil
 }
