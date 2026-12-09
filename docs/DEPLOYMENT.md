@@ -8,9 +8,15 @@ This runbook covers provisioning CellBlock's AWS IAM OIDC & permission boundary 
 
 CellBlock's Terraform module provisions:
 - `aws_iam_openid_connect_provider.github` (`https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`)
-- `aws_iam_role.cellblock_broker` (`cellblock-broker-oidc-role`, `max_session_duration = 3600`), pinned via `StringEquals` to `github_owner` and `github_repository`, and `StringLike` on `sub` (`repo:<owner>/<repo>:*`)
+- `aws_iam_role.cellblock_broker` (`cellblock-broker-oidc-role`, `max_session_duration = 3600`), pinned via strict `StringEquals` to `github_owner`, `github_repository`, and the immutable numeric ID `sub` claim (`repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<allowed_oidc_ref>`)
 - `aws_iam_policy.cellblock_boundary` (`cellblock-permission-boundary`), explicitly denying privilege escalation (`iam:*`, `organizations:*`, `account:*`, `sts:AssumeRole`, `sts:GetFederationToken`, `kms:DisableKey`, `kms:ScheduleKeyDeletion`, `s3:DeleteBucket`, `s3:PutBucketPolicy`) and `/restricted/*` S3 access
 - `aws_s3_bucket.canary` with public access blocks enabled, SSE-S3 `AES256` encryption, and versioning enabled
+
+Look up your immutable numeric GitHub owner and repository IDs before running `terraform apply` so repository renames cannot bypass the OIDC trust policy:
+
+```bash
+gh api repos/Kesab2909/cellblock --jq '{owner_id: .owner.id, repo_id: .id}'
+```
 
 ```bash
 cd 02-containment/terraform
@@ -23,6 +29,9 @@ terraform init
 terraform plan \
   -var="github_owner=Kesab2909" \
   -var="github_repository=Kesab2909/cellblock" \
+  -var="github_owner_id=<OWNER_ID>" \
+  -var="github_repo_id=<REPO_ID>" \
+  -var="allowed_oidc_ref=refs/heads/main" \
   -var="aws_region=us-east-1" \
   -out=tfplan
 

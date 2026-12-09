@@ -1,3 +1,8 @@
+locals {
+  github_repo_short_name = element(split("/", var.github_repository), length(split("/", var.github_repository)) - 1)
+  immutable_oidc_sub     = "repo:${var.github_owner}@${var.github_owner_id}/${local.github_repo_short_name}@${var.github_repo_id}:ref:${var.allowed_oidc_ref}"
+}
+
 resource "aws_iam_openid_connect_provider" "github" {
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
@@ -39,9 +44,9 @@ data "aws_iam_policy_document" "broker_oidc_trust" {
     }
 
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:*"]
+      values   = [local.immutable_oidc_sub]
     }
   }
 }

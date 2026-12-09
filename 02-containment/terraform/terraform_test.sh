@@ -54,6 +54,9 @@ assert 'hashicorp/aws' in versions, "versions.tf must declare hashicorp/aws prov
 for var_name in [
     "github_owner",
     "github_repository",
+    "github_owner_id",
+    "github_repo_id",
+    "allowed_oidc_ref",
     "aws_region",
     "environment",
     "canary_bucket_prefix",
@@ -75,12 +78,25 @@ assert 'max_session_duration = 3600' in oidc_role
 assert 'permissions_boundary = aws_iam_policy.cellblock_boundary.arn' in oidc_role
 assert 'resource "aws_iam_role_policy" "broker_ceiling"' in oidc_role
 
-# Verify all 4 OIDC trust conditions
+# Verify all 4 OIDC trust conditions use strict StringEquals with immutable numeric ID sub
+trust_block_match = re.search(
+    r'data\s+"aws_iam_policy_document"\s+"broker_oidc_trust"\s*\{(.*?)\n\}',
+    oidc_role,
+    re.DOTALL,
+)
+assert trust_block_match, "Missing broker_oidc_trust policy document"
+trust_block = trust_block_match.group(1)
+assert "StringLike" not in trust_block, "broker_oidc_trust must not use mutable StringLike wildcard OIDC trust"
+assert ":*" not in trust_block, "broker_oidc_trust must not contain mutable :* OIDC sub wildcards"
+assert 'repo:${var.github_owner}@${var.github_owner_id}/${local.github_repo_short_name}@${var.github_repo_id}:ref:${var.allowed_oidc_ref}' in oidc_role, (
+    "oidc_role.tf must construct immutable @ numeric ID OIDC sub claim"
+)
+
 expected_conditions = [
     ("StringEquals", "token.actions.githubusercontent.com:aud", '["sts.amazonaws.com"]'),
     ("StringEquals", "token.actions.githubusercontent.com:repository", "[var.github_repository]"),
     ("StringEquals", "token.actions.githubusercontent.com:repository_owner", "[var.github_owner]"),
-    ("StringLike", "token.actions.githubusercontent.com:sub", '["repo:${var.github_repository}:*"]'),
+    ("StringEquals", "token.actions.githubusercontent.com:sub", "[local.immutable_oidc_sub]"),
 ]
 for test_op, cond_var, cond_vals in expected_conditions:
     pattern = (
