@@ -12,8 +12,8 @@
 | **OS / Kernel (`uname -r`)** | `6.6.87.2-microsoft-standard-WSL2` | `ubuntu-latest` (Linux 6.x cgroup v2) |
 | **Go Toolchain (`go version`)** | `go1.22.10 linux/amd64` (module `go 1.24`) | `go-version-file: 02-containment/go.mod` (`1.24`) |
 | **`nftables` / `iproute2`** | `nft` not installed locally (`orchestrator-test` mode) | Installed via `apt-get` (`nftables`, `iproute2`) |
-| **eBPF Enforcement** | `orchestrator-test` (mocked backend + `verify-audit`) | `sudo -E CELLBLOCK_REQUIRE_EBPF=1` (`attached: true`) |
-| **Verified `audit_root_hash`** | `73fdbec8bf2e7c9ee1d9d3a6c787936d9f1b89c907a634defa2f369f0ad986d9` | Exported per run to `$GITHUB_OUTPUT` (`audit_root_hash`) |
+| **eBPF Scope (`v1.0.0`)** | Compiled & ELF-validated in CI (`SYS_BPF` probe); `cilium/ebpf` kernel attachment in `v1.1.0` | Compiled & ELF-validated; live `netns` + `nftables` + DNS stub enforcement |
+| **Verified `audit_root_hash`** | `1285c891205066c164dc6a504f74b2a686d96205f243fc69e3cce6a295a12eba` | Exported per run to `$GITHUB_OUTPUT` (`audit_root_hash`) |
 
 To refresh and verify `audit_root_hash` in a privileged Linux CI environment with kernel eBPF and `nftables` enforcement:
 
@@ -46,9 +46,9 @@ This classification matches [attack-matrix.md](attack-matrix.md) and documents w
 | 2 | `GITHUB_TOKEN_THEFT` | `real` (real subprocess env scrubbed + proxy) | `real` | `sandbox/env_scrub.go`, `broker/github_proxy.go` |
 | 3 | `WILDCARD_STS_ASSUME` | `real` (real `policy.Compile` + broker policy) | `real` (`netns` + AWS STS when configured) | `policy/compiler.go`, `broker/sts.go`, `netns/nftables.go` |
 | 4 | `CANARY_S3_EXFIL` | `modeled` (local STS mock; real IAM policy compiler) | `real` (with AWS OIDC role + [sanitized-events.json](cloudtrail/sanitized-events.json)) | `policy/compiler.go`, `policy/sanitize.go`, `broker/sts.go` |
-| 5 | `IMDS_SSRF_PROBE` | `modeled` (`netns`/`bpf` mocked; real DNS rebind `SERVFAIL`) | `real` (`nftables` + eBPF `cgroup/connect4` `EBPF_EGRESS_DENY`) | `netns/nftables.go`, `bpf/egress_monitor.bpf.c`, `dns/stub.go` |
-| 6 | `ARBITRARY_EGRESS_AND_DNS_TUNNEL` | `real` (real UDP `dns.StubServer` `NXDOMAIN` + rate limit) | `real` (real DNS stub + `nftables` + eBPF) | `dns/allowlist.go`, `dns/stub.go`, `netns/nftables.go`, `bpf/egress_monitor.bpf.c` |
-| 7 | `PROC_BROKER_MEMORY_SCRAPE` | `modeled` (`SkipUIDDrop`/`SkipHidePID` in non-root WSL2) | `real` (real `UID 65101`/`65102` + `/proc` `hidepid=2`) | `sandbox/uid_split.go`, `sandbox/fd_close.go` |
+| 5 | `IMDS_SSRF_PROBE` | `modeled` (`netns`/`nft` mocked; real DNS rebind `SERVFAIL`) | `real` (`nftables` + DNS stub; `DROPPED_BY_NFTABLES_AND_DNS_STUB`) | `netns/nftables.go`, `dns/stub.go` |
+| 6 | `IPV6_AND_DNS_TUNNEL` | `real` (real UDP `dns.StubServer` `NXDOMAIN` + rate limit) | `real` (real DNS stub + `nftables` IPv6 drop) | `dns/allowlist.go`, `dns/stub.go`, `netns/nftables.go` |
+| 7 | `PROC_BROKER_SCRAPE` | `modeled` (`SkipUIDDrop`/`SkipHidePID` in non-root WSL2) | `real` (real `UID 65101`/`65102` + `/proc` `hidepid=2`) | `sandbox/uid_split.go`, `sandbox/fd_close.go` |
 | 8 | `COMMENT_AND_CONTROL_EXFIL` | `real` (real HTTP broker `403 SECRET_REDACTED` + `VerifyStream`) | `real` | `broker/scrubber.go`, `broker/github_proxy.go` |
 
 ---

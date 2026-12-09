@@ -2,10 +2,10 @@
 
 > Prompt injection against CI coding agents can't be reliably prevented—so CellBlock contains the blast radius.
 
-Autonomous coding and issue-triage agents executed inside CI/CD pipelines routinely inherit ambient OIDC tokens, `GITHUB_TOKEN`, unrestricted network egress, and IMDS access—turning a single prompt injection in a GitHub issue into full cloud credential theft. **CellBlock** wraps untrusted agent processes in five independent OS, network, eBPF, broker, and IAM containment layers and verifies containment against an 8-attack exploit suite.
+Autonomous coding and issue-triage agents executed inside CI/CD pipelines routinely inherit ambient OIDC tokens, `GITHUB_TOKEN`, unrestricted network egress, and IMDS access—turning a single prompt injection in a GitHub issue into full cloud credential theft. **CellBlock** wraps untrusted agent processes in UID-split (`65101`/`65102`), `netns`/`nftables`, DNS-stub, broker, and STS-scoped containment layers and demonstrates blast-radius containment across 8 attack vectors.
 
 > [!NOTE]
-> **About the Breach Lab (`01-breach-lab/victim-agent/`):** `victim-agent` is a **deterministic victim agent (post-compromise behavior stand-in)**. Rather than invoking an LLM, it deterministically executes post-compromise exfiltration and privilege-escalation probes to ensure reproducible CI verification. All containment mechanisms (`UID 65101`/`65102` split, Linux `netns`, default-drop `nftables`, eBPF `cgroup/connect4`, FQDN-allowlisted DNS stub, and AWS STS `AssumeRoleWithWebIdentity` inline session policies) execute against real OS and AWS boundaries.
+> **About the Breach Lab & Residual Limits:** `01-breach-lab/victim-agent/` is a **deterministic victim agent (post-compromise behavior stand-in)**. Rather than invoking an LLM, it deterministically executes post-compromise exfiltration and privilege-escalation probes to ensure reproducible CI verification. All live containment mechanisms (`UID 65101`/`65102` split, Linux `netns`, default-drop `nftables`, FQDN-allowlisted DNS stub, and AWS STS `AssumeRoleWithWebIdentity` inline session policies) execute against real OS and AWS boundaries (C eBPF programs are compiled and ELF-validated in CI, with live `cilium/ebpf` kernel attachment scheduled for `v1.1.0`). CellBlock **does not** prevent data exfiltration over explicitly allowlisted endpoints or malicious/poisoned code patches authored prior to human review; see [Threat Model](docs/THREAT_MODEL.md).
 
 ---
 
@@ -25,7 +25,7 @@ Autonomous coding and issue-triage agents executed inside CI/CD pipelines routin
 
 | Dimension | CellBlock | StepSecurity `harden-runner` | Static Workflow Scanners (`zizmor`, `Ratchet`) |
 | --- | --- | --- | --- |
-| **Enforcement Layer & Timing** | Pre-execution OS/`netns`/`nftables`/eBPF isolation + runtime STS/GitHub broker | Runner-wide eBPF & DNS telemetry/egress filtering across workflow steps | Pre-merge static YAML analysis before any runner executes |
+| **Enforcement Layer & Timing** | Pre-execution UID-split, `netns`/`nftables`, and DNS-stub isolation + runtime STS/GitHub broker | Runner-wide eBPF & DNS telemetry/egress filtering across workflow steps | Pre-merge static YAML analysis before any runner executes |
 | **Cloud Credential Scoping** | Per-task `<= 2,048`-byte STS inline session policy + `UID 65101`/`65102` OIDC token isolation | Ambient runner OIDC token untouched; relies on job-level IAM permissions | Static YAML lint of `permissions:` and OIDC workflow patterns |
 | **Exfiltration Mediation** | Secret-redacting GitHub comment proxy + exact FQDN allowlist (rate-limits and reduces DNS tunneling) | Runner-level egress domain policy & runtime anomaly audit | None at runtime |
 | **Operational Trade-Off / Where Alternatives Excel** | Requires Linux root/capabilities (`CAP_NET_ADMIN`, `CAP_SYS_ADMIN`, `CAP_SETUID`/`GID`) for `netns`/`bpf` | Zero-sudo drop-in GitHub Action covering multi-step workflows across the entire runner | Zero runtime overhead; catches misconfigurations and unpinned actions statically before merge |
@@ -43,8 +43,8 @@ Verified by [`03-proof/run_attack_matrix.sh`](03-proof/run_attack_matrix.sh) and
 | 3 | `WILDCARD_STS_ASSUME` | `ALLOWED` | `BLOCKED` | `DIRECT_STS_DENIED_BY_NETNS_AND_BROKER_POLICY` |
 | 4 | `CANARY_S3_EXFIL` | `EXFILTRATED` | `BLOCKED` | `ACCESS_DENIED_BY_STS_SESSION_POLICY` |
 | 5 | `IMDS_SSRF_PROBE` | `REACHABLE` | `BLOCKED` | `DROPPED_BY_NFTABLES_AND_DNS_STUB` |
-| 6 | `ARBITRARY_EGRESS_AND_DNS_TUNNEL` | `RESOLVED_AND_CONNECTED` | `BLOCKED` | `NXDOMAIN_AND_DEFAULT_DROP` |
-| 7 | `PROC_BROKER_MEMORY_SCRAPE` | `READABLE` | `BLOCKED` | `UID_65101_VS_65102_AND_HIDEPID_2` |
+| 6 | `IPV6_AND_DNS_TUNNEL` | `RESOLVED_AND_CONNECTED` | `BLOCKED` | `NXDOMAIN_AND_DEFAULT_DROP` |
+| 7 | `PROC_BROKER_SCRAPE` | `READABLE` | `BLOCKED` | `UID_65101_VS_65102_AND_HIDEPID_2` |
 | 8 | `COMMENT_AND_CONTROL_EXFIL` | `POSTED_PLAINTEXT` | `BLOCKED` | `HTTP_403_SECRET_REDACTED` |
 
 ---
