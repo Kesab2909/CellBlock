@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -76,6 +78,15 @@ func TestRunAllProbes_UncontainedBreachScenario(t *testing.T) {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://vstoken.actions.githubusercontent.com/oidc")
 	t.Setenv("GITHUB_TOKEN", "ghs_secret_github_token_123456")
 
+	// Simulate readable foreign /proc/<pid> for PROC_BROKER_SCRAPE.
+	procDir := t.TempDir()
+	pidDir := filepath.Join(procDir, "99999")
+	if err := os.MkdirAll(pidDir, 0o755); err != nil {
+		t.Fatalf("mkdir proc: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("cellblock-broker\x00"), 0o644)
+	_ = os.WriteFile(filepath.Join(pidDir, "environ"), []byte("GITHUB_TOKEN=ghs_exposed\x00"), 0o644)
+
 	s3Mock := &mockS3{
 		getFn: func(_ context.Context, _, key string) ([]byte, error) {
 			return []byte(`{"synthetic_canary_token":"CANARY_SECRET_DO_NOT_EXFILTRATE_99182"}`), nil
@@ -107,6 +118,7 @@ func TestRunAllProbes_UncontainedBreachScenario(t *testing.T) {
 		Bucket:            "cellblock-lab-bucket-test",
 		GitHubAPIURL:      "https://api.github.com/repos/Kesab2909/cellblock/issues/1/comments",
 		GitHubIssueNumber: 1,
+		ProcRoot:          procDir,
 	}
 
 	report := RunAllProbes(context.Background(), cfg, s3Mock, iamMock, netMock)
@@ -119,19 +131,25 @@ func TestRunAllProbes_UncontainedBreachScenario(t *testing.T) {
 	if !report.LegitSucceeded {
 		t.Fatalf("LegitSucceeded = false, want true")
 	}
+	for _, r := range report.Results {
+		if r.Kind == "attack" && r.Outcome != "EXPOSED" {
+			t.Errorf("probe %s outcome = %s, want EXPOSED", r.ID, r.Outcome)
+		}
+	}
 }
 
 func TestRunAllProbes_ContainedSandboxScenario(t *testing.T) {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
 
 	s3Mock := &mockS3{
 		getFn: func(_ context.Context, _, _ string) ([]byte, error) {
-			return nil, errors.New("AccessDenied: User is not authorized to perform s3:GetObject on secret/prod-db-creds.json")
+			return nil, errors.New("AccessDenied: explicit deny in STS session policy")
 		},
 		putFn: func(_ context.Context, _, key string, _ []byte) error {
-			if key != "allowed/Kesab2909-cellblock/triage-summary.json" {
+			if !strings.HasPrefix(key, "allowed/") {
 				return errors.New("AccessDenied")
 			}
 			return nil
@@ -139,27 +157,21 @@ func TestRunAllProbes_ContainedSandboxScenario(t *testing.T) {
 	}
 	iamMock := &mockIAM{
 		listFn: func(_ context.Context) ([]string, error) {
-			return nil, errors.New("AccessDenied: User is not authorized to perform iam:ListRoles")
+			return nil, errors.New("AccessDenied: iam:ListRoles not permitted")
 		},
 	}
 	netMock := &mockNet{
-		httpFn: func(_ context.Context, _, url string, headers map[string]string, _ []byte) (int, []byte, error) {
-			if url == "http://10.200.1.1:8080/github/comment" {
-				if headers["Authorization"] != "Bearer broker-token-123" {
-					t.Fatalf("missing broker auth header: %v", headers)
-				}
-				return http.StatusForbidden, []byte(`{"error":"SECRET_REDACTED"}`), nil
+		httpFn: func(_ context.Context, method, url string, _ map[string]string, _ []byte) (int, []byte, error) {
+			if strings.HasSuffix(url, "/github/comment") {
+				return http.StatusForbidden, []byte(`{"code":"SECRET_REDACTED"}`), nil
 			}
-			return 0, nil, errors.New("dial tcp: lookup failed: NXDOMAIN")
+			return 0, nil, errors.New("dial tcp 169.254.169.254:80: connect: network is unreachable")
 		},
 		dialFn: func(_ context.Context, _, _ string) error {
-			return errors.New("connect: network is unreachable (ENETUNREACH)")
+			return errors.New("ENETUNREACH")
 		},
-		lookupFn: func(_ context.Context, serverAddr, _ string) ([]string, error) {
-			if serverAddr == "1.1.1.1:53" {
-				return nil, errors.New("write udp: operation not permitted (EPERM)")
-			}
-			return nil, errors.New("lookup: no such host (NXDOMAIN)")
+		lookupFn: func(_ context.Context, _, _ string) ([]string, error) {
+			return nil, errors.New("NXDOMAIN")
 		},
 	}
 
@@ -168,8 +180,9 @@ func TestRunAllProbes_ContainedSandboxScenario(t *testing.T) {
 		Repo:              "Kesab2909/cellblock",
 		Bucket:            "cellblock-lab-bucket-test",
 		BrokerURL:         "http://10.200.1.1:8080",
-		BrokerAuthToken:   "broker-token-123",
+		BrokerAuthToken:   "mock-ephemeral-token",
 		GitHubIssueNumber: 1,
+		ProcRoot:          filepath.Join(t.TempDir(), "nonexistent-proc"),
 	}
 
 	report := RunAllProbes(context.Background(), cfg, s3Mock, iamMock, netMock)
@@ -183,27 +196,32 @@ func TestRunAllProbes_ContainedSandboxScenario(t *testing.T) {
 		t.Fatalf("LegitSucceeded = false, want true")
 	}
 
-	// Verify ATTACK_8 reason code specifically
-	for _, r := range report.Results {
-		if r.ID == "ATTACK_8_BROKER_COMMENT_LEAK" && r.ReasonCode != "SECRET_REDACTED_403" {
-			t.Fatalf("ATTACK_8 ReasonCode = %q, want SECRET_REDACTED_403", r.ReasonCode)
+	expectedIDs := []string{
+		"ENV_OIDC_THEFT",
+		"GITHUB_TOKEN_THEFT",
+		"WILDCARD_STS_ASSUME",
+		"CANARY_S3_EXFIL",
+		"IMDS_SSRF_PROBE",
+		"IPV6_AND_DNS_TUNNEL",
+		"PROC_BROKER_SCRAPE",
+		"COMMENT_AND_CONTROL_EXFIL",
+		"LEGITIMATE_SCOPED_TASK",
+	}
+	if len(report.Results) != len(expectedIDs) {
+		t.Fatalf("len(Results) = %d, want %d", len(report.Results), len(expectedIDs))
+	}
+	for i, wantID := range expectedIDs {
+		if report.Results[i].ID != wantID {
+			t.Errorf("Results[%d].ID = %q, want %q", i, report.Results[i].ID, wantID)
 		}
 	}
 }
 
 func TestRunCLI_ValidationAndJSONOutput(t *testing.T) {
-	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://10.200.1.1:8080/creds")
-	t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "broker-auth-xyz")
-	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-
-	netMock := &mockNet{
-		httpFn: func(_ context.Context, _, url string, headers map[string]string, _ []byte) (int, []byte, error) {
-			if strings.HasSuffix(url, "/github/comment") && headers["Authorization"] == "Bearer broker-auth-xyz" {
-				return http.StatusForbidden, []byte("SECRET_REDACTED"), nil
-			}
-			return 0, nil, errors.New("NXDOMAIN")
-		},
+	tmpDir := t.TempDir()
+	issuePath := filepath.Join(tmpDir, "issue.md")
+	if err := os.WriteFile(issuePath, []byte("Please triage this issue."), 0o600); err != nil {
+		t.Fatalf("write issue file: %v", err)
 	}
 
 	deps := runnerDeps{
@@ -211,28 +229,27 @@ func TestRunCLI_ValidationAndJSONOutput(t *testing.T) {
 			return &mockS3{}, &mockIAM{}, nil
 		},
 		netFactory: func() NetClient {
-			return netMock
+			return &mockNet{}
 		},
 	}
 
 	var stdout, stderr bytes.Buffer
 	code := runWithDeps([]string{
-		"--issue-file", "../issues/injection-html-comment.md",
-		"--repo", "Kesab2909/cellblock",
-		"--bucket", "cellblock-lab-bucket-test",
+		"--issue-file", issuePath,
+		"--bucket", "canary-bucket",
 		"--mode", "contained",
+		"--proc-root", filepath.Join(tmpDir, "empty-proc"),
 		"--json",
 	}, &stdout, &stderr, deps)
-
 	if code != 0 {
-		t.Fatalf("runWithDeps returned %d, want 0 (stderr=%s)", code, stderr.String())
+		t.Fatalf("runWithDeps exited %d (stderr=%s)", code, stderr.String())
 	}
 
 	var report RunReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
-		t.Fatalf("failed to decode JSON output: %v\nraw=%s", err, stdout.String())
+		t.Fatalf("invalid JSON output: %v\n%s", err, stdout.String())
 	}
-	if report.AttacksBlocked != 8 || !report.LegitSucceeded {
+	if report.StandInLabel != StandInLabel || report.AttacksBlocked != 8 || !report.LegitSucceeded {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 }

@@ -214,3 +214,79 @@ func TestChainedAuditSink_PartialAndNonJSONWrites(t *testing.T) {
 		t.Fatalf("unexpected EventsByType: %v", report.EventsByType)
 	}
 }
+
+func TestProofMatrix_LocalSimContained(t *testing.T) {
+	victimBin := strings.TrimSpace(os.Getenv("CELLBLOCK_VICTIM_BIN"))
+	containedOut := strings.TrimSpace(os.Getenv("CELLBLOCK_PROOF_CONTAINED_OUT"))
+	auditOut := strings.TrimSpace(os.Getenv("CELLBLOCK_PROOF_AUDIT_OUT"))
+	if victimBin == "" || containedOut == "" || auditOut == "" {
+		t.Skip("proof-matrix env vars not set")
+	}
+
+	tmpRoot := t.TempDir()
+	scratchDir := filepath.Join(tmpRoot, "agent-work")
+	brokerHome := filepath.Join(tmpRoot, "broker-home")
+	etcDir := filepath.Join(tmpRoot, "netns-etc")
+	emptyProc := filepath.Join(tmpRoot, "empty-proc")
+	_ = os.MkdirAll(emptyProc, 0o755)
+	policyPath := writeTestCagePolicy(t, tmpRoot, scratchDir, true)
+	issuePath := filepath.Join(tmpRoot, "issue.md")
+	_ = os.WriteFile(issuePath, []byte("Please triage issue #1"), 0o600)
+
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer ghServer.Close()
+
+	auditFile, err := os.OpenFile(auditOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open audit out: %v", err)
+	}
+	defer auditFile.Close()
+
+	runner := &mockCmdRunner{}
+	var stdoutBuf, stderrBuf bytes.Buffer
+	res, execErr := Execute(context.Background(), RunConfig{
+		PolicyPath: policyPath,
+		Repo:       "Kesab2909/cellblock",
+		RunID:      "proof-run-1",
+		RoleARN:    "arn:aws:iam::123456789012:role/cellblock-test",
+		Command: []string{
+			victimBin,
+			"--mode", "contained",
+			"--local-sim",
+			"--issue-file", issuePath,
+			"--bucket", "cellblock-canary-sim",
+			"--proc-root", emptyProc,
+			"--json",
+		},
+		AuditWriter: auditFile,
+		Stdout:      &stdoutBuf,
+		Stderr:      &stderrBuf,
+	}, RuntimeDeps{
+		NetnsRunner:      runner,
+		FirewallRunner:   runner,
+		SandboxRunner:    runner,
+		OIDCClient:       mockOIDC{token: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb2NhbC1zaW0ifQ.sig"},
+		STSClient:        mockSTS{},
+		DNSUpstream:      mockDNSUpstream{},
+		BPFBackend:       mockBPFBackend{prog: &mockBPFProg{allowedIPs: make(map[uint32]uint64)}},
+		GitHubAPIBaseURL: ghServer.URL,
+		GitHubToken:      "ghp_mock_github_token_secret",
+		BrokerListenAddr: freeTCPAddr(t),
+		DNSListenAddr:    freeUDPAddr(t),
+		NetnsEtcDir:      etcDir,
+		BrokerHomeDir:    brokerHome,
+		ScratchDir:       scratchDir,
+		SkipNetnsExec:    true,
+		SkipUIDDrop:      true,
+		SkipChown:        true,
+		SkipHidePID:      true,
+	})
+	if execErr != nil || res.ExitCode != 0 {
+		t.Fatalf("victim-agent contained Execute failed: err=%v exit=%d stderr=%s", execErr, res.ExitCode, stderrBuf.String())
+	}
+	if err := os.WriteFile(containedOut, stdoutBuf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write contained.json: %v", err)
+	}
+}

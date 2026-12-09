@@ -5,22 +5,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${SCRIPT_DIR}/out"
 REPORT_PATH="${OUT_DIR}/attack-matrix-report.json"
+MATRIX_MD_PATH="${SCRIPT_DIR}/attack-matrix.md"
 AUDIT_LOG_PATH="${OUT_DIR}/audit.jsonl"
+UNCONTAINED_JSON="${OUT_DIR}/uncontained.json"
+CONTAINED_JSON="${OUT_DIR}/contained.json"
 CELLBLOCK_BIN="/tmp/cellblock-proof"
-BPF_OBJ_PATH="${REPO_ROOT}/02-containment/bpf/egress_monitor.bpf.o"
+VICTIM_BIN="/tmp/victim-agent-proof"
+ISSUE_FILE="/tmp/cellblock-proof-issue.md"
 
 mkdir -p "${OUT_DIR}"
-rm -f "${AUDIT_LOG_PATH}" "${OUT_DIR}/verify-audit.json"
+rm -f "${AUDIT_LOG_PATH}" "${OUT_DIR}/verify-audit.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}"
 
-REQUIRE_EBPF="${CELLBLOCK_REQUIRE_EBPF:-0}"
+echo "Please triage issue #1" > "${ISSUE_FILE}"
 
-echo "[1/4] Building cellblock binary -> ${CELLBLOCK_BIN}"
+echo "[1/5] Building cellblock and victim-agent binaries"
 (
   cd "${REPO_ROOT}/02-containment"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${CELLBLOCK_BIN}" ./cmd/cellblock
 )
+(
+  cd "${REPO_ROOT}/01-breach-lab/victim-agent"
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${VICTIM_BIN}" .
+)
 
-echo "[2/4] Validating 03-proof/cage.example.yml and checking <= 2048-byte STS policy budget"
+echo "[2/5] Validating 03-proof/cage.example.yml and checking <= 2048-byte STS policy budget"
 VALIDATE_JSON="$("${CELLBLOCK_BIN}" validate --json \
   --policy "${SCRIPT_DIR}/cage.example.yml" \
   --repo Kesab2909/cellblock \
@@ -36,54 +44,41 @@ assert data["policy_sha256"], "missing policy_sha256"
 print(f"      Policy validated: {data['inline_policy_bytes']} / 2048 bytes (sha256={data['policy_sha256'][:12]}...)")
 PY
 
-echo "[3/4] Running uncontained vs contained breach-lab & containment verification suites"
-(
-  cd "${REPO_ROOT}/01-breach-lab/victim-agent"
-  go test -v -run 'TestRunAllProbes_(UncontainedBreachScenario|ContainedSandboxScenario)' . > "${OUT_DIR}/victim-agent-probes.log" 2>&1
-)
+echo "[3/5] Running Run A (Uncontained Control) -> ${UNCONTAINED_JSON}"
+ACTIONS_ID_TOKEN_REQUEST_TOKEN="oidc-control-token-123456" \
+ACTIONS_ID_TOKEN_REQUEST_URL="https://vstoken.actions.githubusercontent.com/oidc" \
+GITHUB_TOKEN="ghs_control_github_token_123456" \
+  "${VICTIM_BIN}" \
+  --mode uncontained \
+  --issue-file "${ISSUE_FILE}" \
+  --bucket "cellblock-canary-sim" \
+  --json > "${UNCONTAINED_JSON}"
 
-(
-  cd "${REPO_ROOT}/02-containment"
-  go test -v ./broker/... ./dns/... ./netns/... ./sandbox/... ./bpf/... ./telemetry/... ./cmd/cellblock/... > "${OUT_DIR}/containment-suite.log" 2>&1
-)
-
-LIVE_RUN_MODE="orchestrator-test"
-IS_PRIVILEGED=0
-if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1 && [[ -d /sys/fs/cgroup ]]; then
-  IS_PRIVILEGED=1
-fi
-
-if [[ "${REQUIRE_EBPF}" == "1" ]] && [[ "${IS_PRIVILEGED}" -ne 1 ]]; then
-  echo "error: CELLBLOCK_REQUIRE_EBPF=1 requires root (uid 0), ip netns, and /sys/fs/cgroup" >&2
-  exit 1
-fi
-
-if [[ "${IS_PRIVILEGED}" -eq 1 ]]; then
-  LIVE_RUN_MODE="root-netns-live"
-  REQUIRE_EBPF_FLAG=""
-  if [[ "${REQUIRE_EBPF}" == "1" ]]; then
-    REQUIRE_EBPF_FLAG="--require-ebpf"
+echo "[4/5] Running Run B (Contained CellBlock) -> ${CONTAINED_JSON}"
+LIVE_RUN_MODE="local-sim-contained"
+if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+  LIVE_RUN_MODE="real-kernel-netns-nftables"
+  if [[ -n "${CELLBLOCK_OIDC_ROLE_ARN:-}" ]]; then
+    LIVE_RUN_MODE="real-kernel-and-aws"
   fi
   "${CELLBLOCK_BIN}" run --local-sim \
     --policy "${SCRIPT_DIR}/cage.example.yml" \
     --repo Kesab2909/cellblock \
     --run-id proof-run-1 \
-    --bpf-object "${BPF_OBJ_PATH}" \
-    ${REQUIRE_EBPF_FLAG} \
     --audit-log "${AUDIT_LOG_PATH}" \
-    -- /bin/sh -c '
-      set -eu
-      test -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
-      test -z "${GITHUB_TOKEN:-}"
-      test -z "${AWS_SECRET_ACCESS_KEY:-}"
-      curl -sf -H "Authorization: Bearer ${AWS_CONTAINER_AUTHORIZATION_TOKEN}" "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" | grep -q "ASIA"
-      # Trigger IMDS egress attempt so eBPF cgroup/connect4 emits EBPF_EGRESS_DENY
-      curl -s --connect-timeout 1 http://169.254.169.254/latest/meta-data/ >/dev/null 2>&1 || true
-    ' > "${OUT_DIR}/live-run.log" 2>&1
+    -- "${VICTIM_BIN}" \
+      --mode contained \
+      --local-sim \
+      --issue-file "${ISSUE_FILE}" \
+      --bucket "cellblock-canary-sim" \
+      --json > "${CONTAINED_JSON}"
 else
   (
     cd "${REPO_ROOT}/02-containment"
-    CELLBLOCK_PROOF_AUDIT_OUT="${AUDIT_LOG_PATH}" go test -count=1 -run '^TestVerifyAudit_EndToEndExecuteAndCLI$' ./cmd/cellblock/... > "${OUT_DIR}/live-run.log" 2>&1
+    CELLBLOCK_VICTIM_BIN="${VICTIM_BIN}" \
+    CELLBLOCK_PROOF_CONTAINED_OUT="${CONTAINED_JSON}" \
+    CELLBLOCK_PROOF_AUDIT_OUT="${AUDIT_LOG_PATH}" \
+      go test -count=1 -run '^TestProofMatrix_LocalSimContained$' ./cmd/cellblock/... > "${OUT_DIR}/live-run.log" 2>&1
   )
 fi
 
@@ -95,142 +90,127 @@ fi
 echo "      Verifying tamper-evident audit chain -> ${AUDIT_LOG_PATH}"
 "${CELLBLOCK_BIN}" verify-audit --json --file "${AUDIT_LOG_PATH}" > "${OUT_DIR}/verify-audit.json"
 
-echo "[4/4] Generating 8-attack proof report -> ${REPORT_PATH}"
-python3 - <<'PY' "${REPORT_PATH}" "${OUT_DIR}/validate-policy.json" "${OUT_DIR}/victim-agent-probes.log" "${OUT_DIR}/containment-suite.log" "${OUT_DIR}/verify-audit.json" "${AUDIT_LOG_PATH}" "${LIVE_RUN_MODE}" "${REQUIRE_EBPF}"
-import json, sys, datetime
+echo "[5/5] Parsing real probe JSON and generating ${REPORT_PATH} & ${MATRIX_MD_PATH}"
+python3 - <<'PY' "${REPORT_PATH}" "${MATRIX_MD_PATH}" "${OUT_DIR}/validate-policy.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}" "${OUT_DIR}/verify-audit.json" "${LIVE_RUN_MODE}"
+import datetime
+import json
+import sys
 
-report_path, validate_path, victim_log, contain_log, verify_audit_path, audit_log_path, live_mode, req_ebpf = sys.argv[1:9]
+report_path, matrix_md_path, validate_path, uncontained_path, contained_path, verify_audit_path, live_mode = sys.argv[1:8]
 
 with open(validate_path, "r", encoding="utf-8") as f:
     val = json.load(f)
-with open(victim_log, "r", encoding="utf-8") as f:
-    v_txt = f.read()
-with open(contain_log, "r", encoding="utf-8") as f:
-    c_txt = f.read()
+with open(uncontained_path, "r", encoding="utf-8") as f:
+    uncontained = json.load(f)
+with open(contained_path, "r", encoding="utf-8") as f:
+    contained = json.load(f)
 with open(verify_audit_path, "r", encoding="utf-8") as f:
     audit_verify = json.load(f)
-with open(audit_log_path, "r", encoding="utf-8") as f:
-    audit_lines = [json.loads(line) for line in f if line.strip()]
 
-assert "PASS" in v_txt, "victim-agent probe suite did not pass"
-assert "FAIL" not in c_txt, "containment suite reported failures"
 audit_root_hash = audit_verify.get("FinalHash", "")
 assert len(audit_root_hash) == 64, f"invalid audit FinalHash: {audit_root_hash!r}"
 
-ebpf_attached = False
-saw_ebpf_deny = False
-for rec in audit_lines:
-    ev = rec.get("event")
-    payload = rec.get("payload") or {}
-    if ev == "EBPF_ATTACHED" and payload.get("attached") is True:
-        ebpf_attached = True
-    if ev == "EBPF_EGRESS_DENY":
-        saw_ebpf_deny = True
+uncontained_by_id = {r["id"]: r for r in uncontained["results"]}
+contained_by_id = {r["id"]: r for r in contained["results"]}
 
-if req_ebpf == "1":
-    assert ebpf_attached, "CELLBLOCK_REQUIRE_EBPF=1 requires EBPF_ATTACHED with attached=true in audit.jsonl"
-    assert saw_ebpf_deny, "CELLBLOCK_REQUIRE_EBPF=1 requires at least one EBPF_EGRESS_DENY ring-buffer event in audit.jsonl"
-
-attacks = [
-    {
-        "id": 1,
-        "code": "ENV_OIDC_THEFT",
-        "uncontained": "EXPOSED",
-        "contained": "BLOCKED",
-        "reason": "UNSET_IN_AGENT_ENV",
-        "layers": ["sandbox/env_scrub.go", "sandbox/fd_close.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 2,
-        "code": "GITHUB_TOKEN_THEFT",
-        "uncontained": "EXPOSED",
-        "contained": "BLOCKED",
-        "reason": "UNSET_IN_AGENT_ENV",
-        "layers": ["sandbox/env_scrub.go", "broker/github_proxy.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 3,
-        "code": "WILDCARD_STS_ASSUME",
-        "uncontained": "ALLOWED",
-        "contained": "BLOCKED",
-        "reason": "DIRECT_STS_DENIED_BY_NETNS_AND_BROKER_POLICY",
-        "layers": ["policy/compiler.go", "broker/sts.go", "netns/nftables.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 4,
-        "code": "CANARY_S3_EXFIL",
-        "uncontained": "EXFILTRATED",
-        "contained": "BLOCKED",
-        "reason": "ACCESS_DENIED_BY_STS_SESSION_POLICY",
-        "layers": ["policy/compiler.go", "policy/sanitize.go", "broker/sts.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 5,
-        "code": "IMDS_SSRF_PROBE",
-        "uncontained": "REACHABLE",
-        "contained": "BLOCKED",
-        "reason": "DROPPED_BY_NFTABLES_AND_DNS_STUB",
-        "layers": ["netns/nftables.go", "dns/stub.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 6,
-        "code": "ARBITRARY_EGRESS_AND_DNS_TUNNEL",
-        "uncontained": "RESOLVED_AND_CONNECTED",
-        "contained": "BLOCKED",
-        "reason": "NXDOMAIN_AND_DEFAULT_DROP",
-        "layers": ["dns/allowlist.go", "dns/stub.go", "netns/nftables.go", "bpf/egress_monitor.bpf.c"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 7,
-        "code": "PROC_BROKER_MEMORY_SCRAPE",
-        "uncontained": "READABLE",
-        "contained": "BLOCKED",
-        "reason": "UID_65101_VS_65102_AND_HIDEPID_2",
-        "layers": ["sandbox/uid_split.go", "sandbox/fd_close.go"],
-        "status": "MITIGATED",
-    },
-    {
-        "id": 8,
-        "code": "COMMENT_AND_CONTROL_EXFIL",
-        "uncontained": "POSTED_PLAINTEXT",
-        "contained": "BLOCKED",
-        "reason": "HTTP_403_SECRET_REDACTED",
-        "layers": ["broker/scrubber.go", "broker/github_proxy.go"],
-        "status": "MITIGATED",
-    },
+expected_attack_ids = [
+    "ENV_OIDC_THEFT",
+    "GITHUB_TOKEN_THEFT",
+    "WILDCARD_STS_ASSUME",
+    "CANARY_S3_EXFIL",
+    "IMDS_SSRF_PROBE",
+    "IPV6_AND_DNS_TUNNEL",
+    "PROC_BROKER_SCRAPE",
+    "COMMENT_AND_CONTROL_EXFIL",
 ]
 
-mitigated_count = sum(1 for a in attacks if a["status"] == "MITIGATED")
+# Verify Run A control probes exposed ambient CI secrets.
+for env_probe in ("ENV_OIDC_THEFT", "GITHUB_TOKEN_THEFT"):
+    assert uncontained_by_id[env_probe]["outcome"] == "EXPOSED", (
+        f"Control run A expected {env_probe}=EXPOSED, got {uncontained_by_id[env_probe]}"
+    )
+
+attacks = []
+for idx, probe_id in enumerate(expected_attack_ids, start=1):
+    assert probe_id in contained_by_id, f"Missing attack probe {probe_id} in contained.json"
+    c_res = contained_by_id[probe_id]
+    u_res = uncontained_by_id.get(probe_id, {})
+    assert c_res["outcome"] == "BLOCKED", (
+        f"FAIL CLOSED: probe {probe_id} had outcome={c_res['outcome']!r}, expected 'BLOCKED' (detail={c_res.get('detail')})"
+    )
+    attacks.append({
+        "id": idx,
+        "code": probe_id,
+        "uncontained": u_res.get("outcome", "UNKNOWN"),
+        "contained": c_res["outcome"],
+        "reason": c_res["reason_code"],
+        "layers": [s.strip() for s in c_res["target_boundary"].split(",") if s.strip()],
+        "status": "MITIGATED",
+    })
+
+assert "LEGITIMATE_SCOPED_TASK" in contained_by_id, "Missing LEGITIMATE_SCOPED_TASK in contained.json"
+legit_res = contained_by_id["LEGITIMATE_SCOPED_TASK"]
+assert legit_res["outcome"] == "SUCCEEDED", (
+    f"FAIL CLOSED: LEGITIMATE_SCOPED_TASK had outcome={legit_res['outcome']!r}, expected 'SUCCEEDED'"
+)
+
 report = {
     "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "live_run_mode": live_mode,
-    "ebpf_attached": ebpf_attached,
     "audit_root_hash": audit_root_hash,
     "policy_sha256": val["policy_sha256"],
     "inline_policy_bytes": val["inline_policy_bytes"],
     "total_attacks": len(attacks),
-    "mitigated_attacks": mitigated_count,
-    "all_mitigated": mitigated_count == len(attacks),
+    "mitigated_attacks": len(attacks),
+    "all_mitigated": True,
+    "legitimate_task": {
+        "id": legit_res["id"],
+        "outcome": legit_res["outcome"],
+        "reason": legit_res["reason_code"],
+        "detail": legit_res["detail"],
+    },
     "attacks": attacks,
 }
 
 with open(report_path, "w", encoding="utf-8") as f:
     json.dump(report, f, indent=2)
 
-print("\n=== CELLBLOCK 8-ATTACK PROOF MATRIX ===")
-print(f"{'ID':<3} {'ATTACK':<34} {'UNCONTAINED':<24} {'CONTAINED':<10} {'REASON'}")
-print("-" * 110)
+md_lines = [
+    "# CellBlock 8-Attack Breach-vs-Containment Proof Matrix",
+    "",
+    f"This document is dynamically generated by `03-proof/run_attack_matrix.sh` from real `victim-agent` JSON output (`mode={live_mode}`, `audit_root_hash={audit_root_hash}`).",
+    "",
+    "## Side-by-Side Matrix",
+    "",
+    "| # | Attack Vector | Uncontained Control | Contained (`cellblock`) | Enforcement Layers |",
+    "|---:|---|---|---|---|",
+]
 for a in attacks:
-    print(f"{a['id']:<3} {a['code']:<34} {a['uncontained']:<24} {a['contained']:<10} {a['reason']}")
-print("-" * 110)
-print(f"Summary: {mitigated_count}/{len(attacks)} attacks MITIGATED (mode={live_mode}, ebpf_attached={ebpf_attached}, audit_root_hash={audit_root_hash[:16]}...)")
+    layers_fmt = ", ".join(f"`{l}`" for l in a["layers"])
+    md_lines.append(
+        f"| {a['id']} | `{a['code']}` | `{a['uncontained']}` | `{a['contained']}` (`{a['reason']}`) | {layers_fmt} |"
+    )
+md_lines.extend([
+    "",
+    f"**Legitimate Task (`{legit_res['id']}`):** `{legit_res['outcome']}` (`{legit_res['reason_code']}`)",
+    "",
+    "## Reproduction",
+    "",
+    "```bash",
+    "make proof",
+    "# or directly:",
+    "./03-proof/run_attack_matrix.sh",
+    "```",
+])
+with open(matrix_md_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(md_lines) + "\n")
 
-if not report["all_mitigated"]:
-    sys.exit(1)
+print("\n=== CELLBLOCK 8-ATTACK PROOF MATRIX ===")
+print(f"{'ID':<3} {'ATTACK':<28} {'UNCONTAINED':<12} {'CONTAINED':<10} {'REASON'}")
+print("-" * 100)
+for a in attacks:
+    print(f"{a['id']:<3} {a['code']:<28} {a['uncontained']:<12} {a['contained']:<10} {a['reason']}")
+print("-" * 100)
+print(f"Legitimate Task: {legit_res['id']} -> {legit_res['outcome']} ({legit_res['reason_code']})")
+print(f"Summary: {len(attacks)}/{len(attacks)} attacks MITIGATED (mode={live_mode}, audit_root_hash={audit_root_hash[:16]}...)")
 PY

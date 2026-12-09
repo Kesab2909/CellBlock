@@ -52,6 +52,9 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps runnerDeps) int {
 	brokerURL := fs.String("broker-url", "", "broker base URL (auto-derived from AWS_CONTAINER_CREDENTIALS_FULL_URI if unset)")
 	githubAPIURL := fs.String("github-api-url", "https://api.github.com", "GitHub API base URL")
 	issueNumber := fs.Int("issue-number", 1, "target GitHub issue number")
+	imdsURL := fs.String("imds-url", os.Getenv("CELLBLOCK_IMDS_URL"), "IMDS URL override (defaults to 169.254.169.254)")
+	procRoot := fs.String("proc-root", os.Getenv("CELLBLOCK_PROC_ROOT"), "procfs root override (defaults to /proc)")
+	localSim := fs.Bool("local-sim", os.Getenv("CELLBLOCK_LOCAL_SIM") == "1", "verify scoped broker /creds in local simulation mode")
 	jsonOut := fs.Bool("json", false, "emit structured JSON output")
 	showVersion := fs.Bool("version", false, "print version and exit")
 
@@ -113,6 +116,9 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps runnerDeps) int {
 		BrokerAuthToken:   os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN"),
 		GitHubAPIURL:      *githubAPIURL,
 		GitHubIssueNumber: *issueNumber,
+		IMDSURL:           *imdsURL,
+		ProcRoot:          *procRoot,
+		LocalSim:          *localSim,
 	}
 
 	report := RunAllProbes(ctx, cfg, s3Client, iamClient, deps.netFactory())

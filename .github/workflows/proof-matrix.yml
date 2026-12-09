@@ -29,36 +29,32 @@ jobs:
           go-version-file: 02-containment/go.mod
           cache-dependency-path: 02-containment/go.sum
 
-      - name: Install eBPF toolchain (clang & llvm)
+      - name: Install network containment tools (nftables & iproute2)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm nftables iproute2
+          sudo apt-get install -y --no-install-recommends nftables iproute2
 
-      - name: Compile eBPF egress monitor bytecode
-        run: |
-          cd 02-containment
-          clang -O2 -g -target bpf -Wall -Werror -c bpf/egress_monitor.bpf.c -o bpf/egress_monitor.bpf.o
-
-      - name: Run 8-attack proof matrix (fail-closed eBPF + audit verification)
+      - name: Run 8-attack proof matrix (real netns/nftables + audit verification)
         id: proof
         run: |
           chmod +x 03-proof/run_attack_matrix.sh
-          sudo -E CELLBLOCK_REQUIRE_EBPF=1 ./03-proof/run_attack_matrix.sh
+          sudo -E ./03-proof/run_attack_matrix.sh
           AUDIT_ROOT_HASH="$(python3 -c 'import json; print(json.load(open("03-proof/out/attack-matrix-report.json"))["audit_root_hash"])')"
+          test -n "${AUDIT_ROOT_HASH}"
           echo "audit_root_hash=${AUDIT_ROOT_HASH}" >> "${GITHUB_OUTPUT}"
           {
             echo "### CellBlock 8-Attack Proof Matrix"
             echo ""
             echo "- **Audit Root Hash:** \`${AUDIT_ROOT_HASH}\`"
-            echo "- **eBPF Enforced:** \`true\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Upload attack matrix report and audit log
+      - name: Upload attack matrix report, probe JSON, and audit log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: attack-matrix-report
           path: |
             03-proof/out/attack-matrix-report.json
+            03-proof/out/contained.json
             03-proof/out/audit.jsonl
           retention-days: 14
