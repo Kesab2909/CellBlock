@@ -1,4 +1,4 @@
-.PHONY: all build test vet tidy download clean
+.PHONY: all build build-bpf proof test vet tidy download clean
 
 all: vet test build
 
@@ -20,6 +20,12 @@ download:
 	cd 02-containment && go mod download && go mod verify
 
 tidy: download
+
+build-bpf:
+	clang -O2 -g -target bpf -Wall -Werror -c 02-containment/bpf/egress_monitor.bpf.c -o 02-containment/bpf/egress_monitor.bpf.o
+
+proof:
+	./03-proof/run_attack_matrix.sh
 
 clean:
 	rm -rf bin coverage.out 01-breach-lab/victim-agent/coverage.out 02-containment/coverage.out

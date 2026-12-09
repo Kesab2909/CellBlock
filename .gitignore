@@ -13,6 +13,7 @@ coverage.out
 .terraform.lock.hcl
 
 # Local secrets, temporary sockets, and scratch artifacts
+03-proof/out/
 .env
 .env.*
 *.pem

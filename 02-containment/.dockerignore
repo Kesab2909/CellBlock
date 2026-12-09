@@ -1,0 +1,9 @@
+.git
+.github
+terraform
+*.test
+*.out
+coverage.out
+bpf/*.bpf.o
+bin/
+tmp/

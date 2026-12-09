@@ -1,0 +1,24 @@
+version: "1"
+task:
+  name: "issue-triage"
+  max_duration_seconds: 300
+  scratch_dir: "/tmp/cellblock-work"
+aws:
+  region: "us-east-1"
+  session_name_prefix: "gh"
+  permissions:
+    - effect: "allow"
+      actions:
+        - "s3:GetObject"
+        - "s3:PutObject"
+      resources:
+        - "arn:aws:s3:::cellblock-artifacts-${repo}/${run_id}/*"
+network:
+  allow_domains:
+    - "api.anthropic.com"
+    - "s3.us-east-1.amazonaws.com"
+  block_ipv6: true
+  dns_rate_limit_per_sec: 10
+github:
+  allow_comment: false
+  redact_secrets: true
