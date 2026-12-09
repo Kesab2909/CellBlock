@@ -215,10 +215,10 @@ LIVE_RUN_MODE="local-sim-contained"
 HAS_REAL_NETNS=0
 if [[ "$(id -u)" -eq 0 ]] && command -v ip >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
   PROBE_NS="cb-probe-$$"
-  if ip netns add "${PROBE_NS}" >/dev/null 2>&1; then
-    ip netns del "${PROBE_NS}" >/dev/null 2>&1 || true
+  if ip netns add "${PROBE_NS}" >/dev/null 2>&1 && ip netns exec "${PROBE_NS}" true >/dev/null 2>&1; then
     HAS_REAL_NETNS=1
   fi
+  ip netns del "${PROBE_NS}" >/dev/null 2>&1 || true
 fi
 
 if [[ "${CELLBLOCK_REQUIRE_NETNS:-0}" == "1" ]] && [[ "${HAS_REAL_NETNS}" -ne 1 ]]; then
