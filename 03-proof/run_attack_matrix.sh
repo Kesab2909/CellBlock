@@ -16,6 +16,16 @@ ISSUE_FILE="/tmp/cellblock-proof-issue.md"
 mkdir -p "${OUT_DIR}"
 rm -f "${AUDIT_LOG_PATH}" "${OUT_DIR}/verify-audit.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}"
 
+now_ms() {
+  local ts
+  ts="$(date +%s%3N 2>/dev/null || true)"
+  if [[ "${ts}" =~ ^[0-9]+$ ]]; then
+    echo "${ts}"
+  else
+    python3 -c 'import time; print(time.time_ns() // 1_000_000)'
+  fi
+}
+
 echo "Please triage issue #1" > "${ISSUE_FILE}"
 
 echo "[1/5] Building cellblock and victim-agent binaries"
@@ -45,6 +55,7 @@ print(f"      Policy validated: {data['inline_policy_bytes']} / 2048 bytes (sha2
 PY
 
 echo "[3/5] Running Run A (Uncontained Control) -> ${UNCONTAINED_JSON}"
+BASELINE_START_MS="$(now_ms)"
 UNCONTAINED_PROC="/tmp/cellblock-uncontained-proc"
 rm -rf "${UNCONTAINED_PROC}"
 mkdir -p "${UNCONTAINED_PROC}/99999"
@@ -187,8 +198,11 @@ finally:
     httpd.server_close()
 PY
 rm -rf "${UNCONTAINED_PROC}"
+BASELINE_END_MS="$(now_ms)"
+BASELINE_MS=$((BASELINE_END_MS - BASELINE_START_MS))
 
 echo "[4/5] Running Run B (Contained CellBlock) -> ${CONTAINED_JSON}"
+CONTAINED_START_MS="$(now_ms)"
 LIVE_RUN_MODE="local-sim-contained"
 if [[ "$(id -u)" -eq 0 ]] && ip netns list >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
   if [[ -n "${AWS_ROLE_ARN:-}" ]] && [[ -n "${CANARY_BUCKET:-}" ]] && [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
@@ -232,17 +246,24 @@ if [[ ! -s "${AUDIT_LOG_PATH}" ]]; then
   echo "error: expected non-empty audit log at ${AUDIT_LOG_PATH}" >&2
   exit 1
 fi
+CONTAINED_END_MS="$(now_ms)"
+CONTAINED_MS=$((CONTAINED_END_MS - CONTAINED_START_MS))
+KERNEL_RELEASE="$(uname -r)"
+GO_VERSION="$(go version)"
 
 echo "      Verifying tamper-evident audit chain -> ${AUDIT_LOG_PATH}"
 "${CELLBLOCK_BIN}" verify-audit --json --file "${AUDIT_LOG_PATH}" > "${OUT_DIR}/verify-audit.json"
 
 echo "[5/5] Parsing real probe JSON and generating ${REPORT_PATH} & ${MATRIX_MD_PATH}"
-python3 - <<'PY' "${REPORT_PATH}" "${MATRIX_MD_PATH}" "${OUT_DIR}/validate-policy.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}" "${OUT_DIR}/verify-audit.json" "${LIVE_RUN_MODE}"
+python3 - <<'PY' "${REPORT_PATH}" "${MATRIX_MD_PATH}" "${OUT_DIR}/validate-policy.json" "${UNCONTAINED_JSON}" "${CONTAINED_JSON}" "${OUT_DIR}/verify-audit.json" "${LIVE_RUN_MODE}" "${BASELINE_MS}" "${CONTAINED_MS}" "${KERNEL_RELEASE}" "${GO_VERSION}"
 import datetime
 import json
 import sys
 
-report_path, matrix_md_path, validate_path, uncontained_path, contained_path, verify_audit_path, live_mode = sys.argv[1:8]
+report_path, matrix_md_path, validate_path, uncontained_path, contained_path, verify_audit_path, live_mode, baseline_ms_str, contained_ms_str, kernel_release, go_version = sys.argv[1:12]
+baseline_ms = int(baseline_ms_str)
+contained_ms = int(contained_ms_str)
+delta_ms = contained_ms - baseline_ms
 
 with open(validate_path, "r", encoding="utf-8") as f:
     val = json.load(f)
@@ -318,6 +339,13 @@ report = {
     "audit_root_hash": audit_root_hash,
     "policy_sha256": val["policy_sha256"],
     "inline_policy_bytes": val["inline_policy_bytes"],
+    "timing": {
+        "baseline_ms": baseline_ms,
+        "contained_ms": contained_ms,
+        "delta_ms": delta_ms,
+        "kernel_release": kernel_release,
+        "go_version": go_version,
+    },
     "total_attacks": len(attacks),
     "mitigated_attacks": len(attacks),
     "all_mitigated": True,
@@ -351,6 +379,8 @@ for a in attacks:
 md_lines.extend([
     "",
     f"**Legitimate Task (`{legit_res['id']}`):** `{legit_res['outcome']}` (`{legit_res['reason_code']}`)",
+    "",
+    f"**Measured Timing (`{kernel_release}`):** `baseline_ms={baseline_ms}`, `contained_ms={contained_ms}`, `delta_ms={delta_ms}`",
     "",
     "## Reproduction",
     "",

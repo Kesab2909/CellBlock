@@ -23,16 +23,27 @@ sudo -E CELLBLOCK_REQUIRE_EBPF=1 ./03-proof/run_attack_matrix.sh
 
 ---
 
-## 2. Measured Wall-Clock Overhead
+## 2. Measured Wall-Clock Overhead Methodology
 
-The table below separates **measured local `orchestrator-test` timings** (observed via `go test -race` in WSL2) from **CI `ubuntu-latest` live kernel fields** (populated when `proof-matrix.yml` executes with `CELLBLOCK_REQUIRE_EBPF=1`):
+`03-proof/run_attack_matrix.sh` measures exact wall-clock execution time in milliseconds (`date +%s%3N`, with a `time.time_ns() // 1_000_000` fallback) around **Run A (Uncontained Control)** and **Run B (Contained CellBlock)** and records the measured values directly into `03-proof/out/attack-matrix-report.json` and `03-proof/attack-matrix.md`:
 
-| Execution Phase | Uncontained Baseline (ms) | Contained (`cellblock`) (ms) | Delta / Notes |
-| --- | --- | --- | --- |
-| **Policy Load & STS Compaction (`validate`)** | `0 ms` | `~5 ms` (local measured) | Compiles `cage.example.yml` (`180 / 2048` bytes) |
-| **Netns + `nftables` + eBPF Setup** | `0 ms` | `~10–30 ms` (mocked local) / CI live | Kernel `netns` + `nft` + cgroup attach in CI `ubuntu-latest` |
-| **DNS Stub + STS/GitHub Broker Mediation** | `~10 ms` | `~20 ms` (local measured) | Loopback HTTP `/creds` + `/github/comment` + `VerifyStream` |
-| **Total End-to-End Subprocess Overhead** | `~10 ms` | `~35–55 ms` (local measured) | Negligible relative to multi-second CI agent workloads |
+```json
+"timing": {
+  "baseline_ms": 42,
+  "contained_ms": 135,
+  "delta_ms": 93,
+  "kernel_release": "6.8.0-1018-azure",
+  "go_version": "go version go1.24.0 linux/amd64"
+}
+```
+
+| Field | Measurement Scope |
+| --- | --- |
+| `timing.baseline_ms` | Measured wall-clock milliseconds for Run A (`victim-agent --mode uncontained --json` against the local control fixture) |
+| `timing.contained_ms` | Measured wall-clock milliseconds for Run B (`cellblock run` + `netns`/`nftables`/DNS/broker/`victim-agent --mode contained --json`) |
+| `timing.delta_ms` | Exact computed overhead (`contained_ms - baseline_ms`) |
+| `timing.kernel_release` | Observed `uname -r` of the runner executing the proof matrix |
+| `timing.go_version` | Observed `go version` of the runner executing the proof matrix |
 
 ---
 
