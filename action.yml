@@ -1,0 +1,87 @@
+name: "CellBlock Containment Runner"
+description: "Run untrusted CI/CD agent commands inside Linux netns, nftables, eBPF, FQDN-allowlisted DNS, UID-split, and scoped AWS STS containment."
+
+inputs:
+  cage-file:
+    description: "Path to the cage.yml containment policy file."
+    required: true
+  task-name:
+    description: "Optional task label for audit correlation."
+    required: false
+    default: "default"
+  aws-role-arn:
+    description: "AWS IAM OIDC role ARN assumed by the CellBlock broker."
+    required: true
+  agent-command:
+    description: "Shell command executed inside the contained agent sandbox (UID 65102)."
+    required: true
+  require-ebpf:
+    description: "Fail closed if kernel eBPF cgroup attachment cannot succeed."
+    required: false
+    default: "true"
+  audit-log:
+    description: "Path to write the tamper-evident SHA-256 hash-chained audit.jsonl file."
+    required: false
+    default: "cellblock-audit.jsonl"
+
+outputs:
+  audit-root-hash:
+    description: "Final SHA-256 hash of the verified tamper-evident audit.jsonl chain."
+    value: ${{ steps.verify.outputs.audit-root-hash }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build CellBlock binary and eBPF bytecode if not pre-installed
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ ! -x /usr/local/bin/cellblock ]]; then
+          (
+            cd "${{ github.action_path }}/02-containment"
+            CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /tmp/cellblock-action ./cmd/cellblock
+          )
+          sudo install -m 0755 /tmp/cellblock-action /usr/local/bin/cellblock
+          rm -f /tmp/cellblock-action
+        fi
+        if [[ ! -f /usr/local/lib/cellblock/egress_monitor.bpf.o ]]; then
+          if command -v clang >/dev/null 2>&1; then
+            clang -O2 -g -target bpf -Wall -Werror \
+              -c "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.c" \
+              -o /tmp/egress_monitor.bpf.o
+            sudo install -d -m 0755 /usr/local/lib/cellblock
+            sudo install -m 0644 /tmp/egress_monitor.bpf.o /usr/local/lib/cellblock/egress_monitor.bpf.o
+            rm -f /tmp/egress_monitor.bpf.o
+          elif [[ -f "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.o" ]]; then
+            sudo install -d -m 0755 /usr/local/lib/cellblock
+            sudo install -m 0644 "${{ github.action_path }}/02-containment/bpf/egress_monitor.bpf.o" /usr/local/lib/cellblock/egress_monitor.bpf.o
+          fi
+        fi
+
+    - name: Execute command inside CellBlock containment
+      shell: bash
+      run: |
+        set -euo pipefail
+        REQUIRE_EBPF_FLAG=""
+        if [[ "${{ inputs.require-ebpf }}" == "true" ]]; then
+          REQUIRE_EBPF_FLAG="--require-ebpf"
+        fi
+        sudo -E /usr/local/bin/cellblock run \
+          --policy "${{ inputs.cage-file }}" \
+          --repo "${GITHUB_REPOSITORY:-local/repo}" \
+          --run-id "${GITHUB_RUN_ID:-local-0}-${{ inputs.task-name }}" \
+          --role-arn "${{ inputs.aws-role-arn }}" \
+          --bpf-object /usr/local/lib/cellblock/egress_monitor.bpf.o \
+          ${REQUIRE_EBPF_FLAG} \
+          --audit-log "${{ inputs.audit-log }}" \
+          -- /bin/sh -lc "${{ inputs.agent-command }}"
+
+    - name: Verify tamper-evident audit log and export audit-root-hash
+      id: verify
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERIFY_JSON="$(/usr/local/bin/cellblock verify-audit --json --file "${{ inputs.audit-log }}")"
+        ROOT_HASH="$(python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["FinalHash"])' <<< "${VERIFY_JSON}")"
+        echo "audit-root-hash=${ROOT_HASH}" >> "${GITHUB_OUTPUT}"

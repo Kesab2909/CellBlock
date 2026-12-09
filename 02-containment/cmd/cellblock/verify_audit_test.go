@@ -78,6 +78,11 @@ code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
 	if execErr != nil {
 		t.Fatalf("Execute failed: %v (stderr=%s)", execErr, stderrBuf.String())
 	}
+	if proofOut := strings.TrimSpace(os.Getenv("CELLBLOCK_PROOF_AUDIT_OUT")); proofOut != "" {
+		if raw, rErr := os.ReadFile(auditPath); rErr == nil {
+			_ = os.WriteFile(proofOut, raw, 0o600)
+		}
+	}
 	if res.FinalAuditHash == "" {
 		t.Fatal("expected non-empty RunResult.FinalAuditHash")
 	}

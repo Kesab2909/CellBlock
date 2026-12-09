@@ -102,3 +102,39 @@ func TestGitHubWorkflows_EnforceZeroTrustHardening(t *testing.T) {
 		})
 	}
 }
+
+type compositeActionDoc struct {
+	Name   string         `yaml:"name"`
+	Inputs map[string]any `yaml:"inputs"`
+	Runs   struct {
+		Using string         `yaml:"using"`
+		Steps []workflowStep `yaml:"steps"`
+	} `yaml:"runs"`
+}
+
+func TestGitHubAction_CompositeHardening(t *testing.T) {
+	actionPath := filepath.Join("..", "..", "..", "action.yml")
+	raw, err := os.ReadFile(actionPath)
+	if err != nil {
+		t.Fatalf("read action.yml: %v", err)
+	}
+	var doc compositeActionDoc
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal action.yml: %v", err)
+	}
+	if doc.Runs.Using != "composite" {
+		t.Fatalf("expected runs.using=composite, got %q", doc.Runs.Using)
+	}
+	if len(doc.Runs.Steps) == 0 {
+		t.Fatal("action.yml must define at least one step")
+	}
+	for idx, step := range doc.Runs.Steps {
+		if step.Uses == "" {
+			continue
+		}
+		usesRef := strings.TrimSpace(strings.SplitN(step.Uses, "#", 2)[0])
+		if !shaPinnedActionRE.MatchString(usesRef) {
+			t.Fatalf("action.yml step %d (%q) uses unpinned action %q", idx, step.Name, step.Uses)
+		}
+	}
+}
