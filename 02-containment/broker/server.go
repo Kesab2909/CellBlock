@@ -200,7 +200,7 @@ func (s *Server) handleCreds(w http.ResponseWriter, r *http.Request) {
 	creds, err := s.cfg.CredsProvider.GetCredentials(r.Context())
 	if err != nil {
 		s.writeAudit("STS_ERROR", r.RemoteAddr)
-		writeJSONError(w, http.StatusBadGateway, "STS_ERROR", "failed to mint AWS credentials")
+		writeJSONError(w, http.StatusBadGateway, "STS_ERROR", err.Error())
 		return
 	}
 
