@@ -43,7 +43,7 @@ runs:
             cd "${ACTION_PATH}/02-containment"
             CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /tmp/cellblock-action ./cmd/cellblock
           )
-          sudo install -m 0755 /tmp/cellblock-action /usr/local/bin/cellblock
+          sudo env "PATH=$PATH" install -m 0755 /tmp/cellblock-action /usr/local/bin/cellblock
           rm -f /tmp/cellblock-action
         fi
         if [[ ! -f /usr/local/lib/cellblock/egress_monitor.bpf.o ]]; then
@@ -51,12 +51,12 @@ runs:
             clang -O2 -g -target bpf -Wall -Werror \
               -c "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.c" \
               -o /tmp/egress_monitor.bpf.o
-            sudo install -d -m 0755 /usr/local/lib/cellblock
-            sudo install -m 0644 /tmp/egress_monitor.bpf.o /usr/local/lib/cellblock/egress_monitor.bpf.o
+            sudo env "PATH=$PATH" install -d -m 0755 /usr/local/lib/cellblock
+            sudo env "PATH=$PATH" install -m 0644 /tmp/egress_monitor.bpf.o /usr/local/lib/cellblock/egress_monitor.bpf.o
             rm -f /tmp/egress_monitor.bpf.o
           elif [[ -f "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.o" ]]; then
-            sudo install -d -m 0755 /usr/local/lib/cellblock
-            sudo install -m 0644 "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.o" /usr/local/lib/cellblock/egress_monitor.bpf.o
+            sudo env "PATH=$PATH" install -d -m 0755 /usr/local/lib/cellblock
+            sudo env "PATH=$PATH" install -m 0644 "${ACTION_PATH}/02-containment/bpf/egress_monitor.bpf.o" /usr/local/lib/cellblock/egress_monitor.bpf.o
           fi
         fi
 
@@ -75,7 +75,7 @@ runs:
         if [[ "${INPUT_REQUIRE_EBPF}" == "true" ]]; then
           REQUIRE_EBPF_FLAG="--require-ebpf"
         fi
-        sudo -E /usr/local/bin/cellblock run \
+        sudo -E env "PATH=$PATH" /usr/local/bin/cellblock run \
           --policy "${INPUT_CAGE_FILE}" \
           --repo "${GITHUB_REPOSITORY:-local/repo}" \
           --run-id "${GITHUB_RUN_ID:-local-0}-${INPUT_TASK_NAME}" \

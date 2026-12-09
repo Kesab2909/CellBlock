@@ -31,14 +31,14 @@ jobs:
 
       - name: Install network containment tools (nftables & iproute2)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nftables iproute2
+          sudo env "PATH=$PATH" apt-get update
+          sudo env "PATH=$PATH" apt-get install -y --no-install-recommends nftables iproute2
 
       - name: Run 8-attack proof matrix (real netns/nftables + audit verification)
         id: proof
         run: |
           chmod +x 03-proof/run_attack_matrix.sh
-          sudo -E ./03-proof/run_attack_matrix.sh
+          sudo -E env "PATH=$PATH" ./03-proof/run_attack_matrix.sh
           AUDIT_ROOT_HASH="$(python3 -c 'import json; print(json.load(open("03-proof/out/attack-matrix-report.json"))["audit_root_hash"])')"
           test -n "${AUDIT_ROOT_HASH}"
           echo "audit_root_hash=${AUDIT_ROOT_HASH}" >> "${GITHUB_OUTPUT}"

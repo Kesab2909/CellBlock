@@ -75,6 +75,9 @@ func TestGitHubWorkflows_EnforceZeroTrustHardening(t *testing.T) {
 
 				checkoutCount := 0
 				for idx, step := range job.Steps {
+					if wfName == "proof-matrix.yml" {
+						assertSudoPreservesPath(t, wfName, step.Name, step.Run)
+					}
 					if step.Uses == "" {
 						continue
 					}
@@ -139,12 +142,26 @@ func TestGitHubAction_CompositeHardening(t *testing.T) {
 		if strings.Contains(step.Run, "${{ inputs.") || strings.Contains(step.Run, "${{inputs.") {
 			t.Fatalf("action.yml step %d (%q) interpolates ${{ inputs.* }} directly in run: (use env: instead)", idx, step.Name)
 		}
+		assertSudoPreservesPath(t, "action.yml", step.Name, step.Run)
 		if step.Uses == "" {
 			continue
 		}
 		usesRef := strings.TrimSpace(strings.SplitN(step.Uses, "#", 2)[0])
 		if !shaPinnedActionRE.MatchString(usesRef) {
 			t.Fatalf("action.yml step %d (%q) uses unpinned action %q", idx, step.Name, step.Uses)
+		}
+	}
+}
+
+func assertSudoPreservesPath(t *testing.T, file, stepName, script string) {
+	t.Helper()
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") || !strings.Contains(trimmed, "sudo ") {
+			continue
+		}
+		if !strings.Contains(trimmed, `env "PATH=$PATH"`) {
+			t.Fatalf("%s step %q invokes sudo without preserving PATH via `env \"PATH=$PATH\"`: %s", file, stepName, trimmed)
 		}
 	}
 }
