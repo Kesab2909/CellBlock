@@ -403,3 +403,58 @@ func TestController_ValidationAndEdgeCases(t *testing.T) {
 		t.Errorf("expected EBPF_EXEC and EBPF_EGRESS_ALLOW in audit log, got %s", auditBuf.String())
 	}
 }
+
+func TestController_AttachedAndRequireBPF(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Nil controller reports Attached() == false and CgroupPath() == "".
+	var nilCtrl *Controller
+	if nilCtrl.Attached() || nilCtrl.CgroupPath() != "" {
+		t.Fatalf("expected nil controller Attached=false CgroupPath=''")
+	}
+
+	// 2. RequireBPF=true without BPFObjectPath or BPFObjectBytes using LinuxBPFBackend must fail closed.
+	if _, err := NewController(ctx, ControllerConfig{
+		AgentUID:   65102,
+		RequireBPF: true,
+	}); err == nil {
+		t.Fatal("expected RequireBPF=true with empty ELF to fail closed")
+	}
+
+	// 3. RequireBPF=false with failing backend degrades gracefully (Attached() == false).
+	fallbackCtrl, err := NewController(ctx, ControllerConfig{
+		AgentUID:   65102,
+		CgroupPath: "/sys/fs/cgroup/test",
+		RequireBPF: false,
+		Backend:    mockBackend{err: errors.New("permission denied")},
+	})
+	if err != nil {
+		t.Fatalf("expected graceful fallback, got: %v", err)
+	}
+	if fallbackCtrl.Attached() {
+		t.Fatal("expected fallback controller Attached() == false")
+	}
+	if fallbackCtrl.CgroupPath() != "/sys/fs/cgroup/test" {
+		t.Fatalf("expected CgroupPath=/sys/fs/cgroup/test, got %q", fallbackCtrl.CgroupPath())
+	}
+	_ = fallbackCtrl.Close()
+
+	// 4. Successful load sets Attached() == true until Close().
+	attachedCtrl, err := NewController(ctx, ControllerConfig{
+		AgentUID:       65102,
+		CgroupPath:     "/sys/fs/cgroup/test",
+		BPFObjectBytes: []byte("dummy-elf"),
+		RequireBPF:     true,
+		Backend:        mockBackend{prog: newMockLoadedProgram()},
+	})
+	if err != nil {
+		t.Fatalf("expected attached controller, got: %v", err)
+	}
+	if !attachedCtrl.Attached() {
+		t.Fatal("expected Attached() == true")
+	}
+	_ = attachedCtrl.Close()
+	if attachedCtrl.Attached() {
+		t.Fatal("expected Attached() == false after Close()")
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Kesab2909/cellblock/02-containment/bpf"
+	"github.com/Kesab2909/cellblock/02-containment/telemetry"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
@@ -589,4 +590,109 @@ func (u *liveARecordUpstream) Exchange(_ context.Context, query []byte) ([]byte,
 	resp = append(resp, rr...)
 	resp = append(resp, u.ip.To4()...)
 	return resp, nil
+}
+
+func TestOrchestrator_RequireEBPF_FailClosedAndAuditTelemetry(t *testing.T) {
+	tmpRoot := t.TempDir()
+	scratchDir := filepath.Join(tmpRoot, "agent-work")
+	policyPath := writeTestCagePolicy(t, tmpRoot, scratchDir, false)
+	runner := &mockCmdRunner{}
+
+	// 1. CELLBLOCK_REQUIRE_EBPF=1 in unprivileged/local-sim mode must fail closed and run LIFO cleanup.
+	t.Setenv("CELLBLOCK_REQUIRE_EBPF", "1")
+	res, err := Execute(context.Background(), RunConfig{
+		PolicyPath: policyPath,
+		Repo:       "Kesab2909/cellblock",
+		RunID:      "req-ebpf-env",
+		LocalSim:   true,
+		Command:    []string{"/bin/sh", "-c", "echo should-not-run"},
+	}, RuntimeDeps{
+		NetnsRunner:      runner,
+		FirewallRunner:   runner,
+		SandboxRunner:    runner,
+		BPFBackend:       failingBPFBackend{},
+		BrokerListenAddr: freeTCPAddr(t),
+		DNSListenAddr:    freeUDPAddr(t),
+		NetnsEtcDir:      filepath.Join(tmpRoot, "etc1"),
+		BrokerHomeDir:    filepath.Join(tmpRoot, "broker1"),
+		ScratchDir:       scratchDir,
+		SkipNetnsExec:    true,
+		SkipUIDDrop:      true,
+		SkipChown:        true,
+		SkipHidePID:      true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "require-ebpf enabled") {
+		t.Fatalf("expected require-ebpf fail-closed error, got err=%v res=%+v", err, res)
+	}
+	if res.ExitCode == 0 {
+		t.Fatalf("expected non-zero ExitCode, got %+v", res)
+	}
+	var sawNetnsDel, sawNftDel bool
+	for _, c := range runner.snapshot() {
+		cmd := c.String()
+		if strings.HasPrefix(cmd, "ip netns del cb-") {
+			sawNetnsDel = true
+		}
+		if strings.HasPrefix(cmd, "nft delete table inet cellblock_") {
+			sawNftDel = true
+		}
+	}
+	if !sawNetnsDel || !sawNftDel {
+		t.Fatalf("expected LIFO teardown on require-ebpf failure (netnsDel=%v nftDel=%v)", sawNetnsDel, sawNftDel)
+	}
+
+	// 2. CLI --require-ebpf flag must also fail closed.
+	t.Setenv("CELLBLOCK_REQUIRE_EBPF", "")
+	var outBuf, errBuf bytes.Buffer
+	exitCode := dispatch([]string{
+		"run",
+		"--local-sim",
+		"--require-ebpf",
+		"--policy", policyPath,
+		"--", "/bin/sh", "-c", "echo nope",
+	}, &outBuf, &errBuf)
+	if exitCode == 0 {
+		t.Fatalf("expected non-zero exit code for --require-ebpf without privileges, got 0")
+	}
+
+	// 3. Default (RequireEBPF=false) in local-sim mode records EBPF_ATTACHED (attached=false, mode=fallback) and passes VerifyStream.
+	var auditBuf bytes.Buffer
+	resOK, errOK := Execute(context.Background(), RunConfig{
+		PolicyPath:  policyPath,
+		Repo:        "Kesab2909/cellblock",
+		RunID:       "ebpf-fallback-audit",
+		LocalSim:    true,
+		RequireBPF:  false,
+		Command:     []string{"/bin/sh", "-c", "true"},
+		AuditWriter: &auditBuf,
+	}, RuntimeDeps{
+		NetnsRunner:      &mockCmdRunner{},
+		FirewallRunner:   &mockCmdRunner{},
+		SandboxRunner:    &mockCmdRunner{},
+		BPFBackend:       failingBPFBackend{},
+		DNSUpstream:      mockDNSUpstream{},
+		BrokerListenAddr: freeTCPAddr(t),
+		DNSListenAddr:    freeUDPAddr(t),
+		NetnsEtcDir:      filepath.Join(tmpRoot, "etc2"),
+		BrokerHomeDir:    filepath.Join(tmpRoot, "broker2"),
+		ScratchDir:       filepath.Join(tmpRoot, "work2"),
+		SkipNetnsExec:    true,
+		SkipUIDDrop:      true,
+		SkipChown:        true,
+		SkipHidePID:      true,
+	})
+	if errOK != nil || resOK.ExitCode != 0 {
+		t.Fatalf("expected fallback run to succeed, got err=%v res=%+v", errOK, resOK)
+	}
+
+	report, vErr := telemetry.VerifyStream(bytes.NewReader(auditBuf.Bytes()), telemetry.VerificationOptions{ForbidSecrets: true})
+	if vErr != nil {
+		t.Fatalf("VerifyStream failed: %v\n%s", vErr, auditBuf.String())
+	}
+	if report.EventsByType["EBPF_ATTACHED"] != 1 {
+		t.Fatalf("expected 1 EBPF_ATTACHED event, got %v", report.EventsByType)
+	}
+	if !strings.Contains(auditBuf.String(), `"attached":false`) || !strings.Contains(auditBuf.String(), `"mode":"fallback"`) {
+		t.Fatalf("expected attached=false and mode=fallback in EBPF_ATTACHED record, got:\n%s", auditBuf.String())
+	}
 }

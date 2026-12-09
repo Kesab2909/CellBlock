@@ -303,15 +303,16 @@ type auditRecord struct {
 
 // Controller manages the eBPF program lifecycle, allowed_ipv4 synchronization, and event streaming.
 type Controller struct {
-	mu      sync.RWMutex
-	active  bool
-	prog    LoadedProgram
-	events  chan EgressEvent
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	closed  bool
-	auditMu sync.Mutex
-	auditW  io.Writer
+	mu         sync.RWMutex
+	active     bool
+	cgroupPath string
+	prog       LoadedProgram
+	events     chan EgressEvent
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	closed     bool
+	auditMu    sync.Mutex
+	auditW     io.Writer
 }
 
 // NewController validates cfg, loads the eBPF program via Backend (degrading gracefully if
@@ -352,12 +353,13 @@ func NewController(ctx context.Context, cfg ControllerConfig) (*Controller, erro
 		elfBytes, err = os.ReadFile(cfg.BPFObjectPath)
 		if err != nil {
 			if cfg.RequireBPF {
-				return nil, fmt.Errorf("read eBPF object %s: %w", cfg.BPFObjectPath, err)
+				return nil, fmt.Errorf("require-ebpf enabled: read eBPF object %s: %w", cfg.BPFObjectPath, err)
 			}
 			ctrl := &Controller{
-				active: false,
-				events: make(chan EgressEvent),
-				auditW: cfg.AuditWriter,
+				active:     false,
+				cgroupPath: cfg.CgroupPath,
+				events:     make(chan EgressEvent),
+				auditW:     cfg.AuditWriter,
 			}
 			ctrl.emitAudit(auditRecord{Event: "EBPF_UNAVAILABLE_FALLBACK", Reason: err.Error()})
 			return ctrl, nil
@@ -383,14 +385,15 @@ func NewController(ctx context.Context, cfg ControllerConfig) (*Controller, erro
 	}
 
 	ctrl := &Controller{
-		events: make(chan EgressEvent, 128),
-		auditW: cfg.AuditWriter,
+		cgroupPath: cfg.CgroupPath,
+		events:     make(chan EgressEvent, 128),
+		auditW:     cfg.AuditWriter,
 	}
 
 	prog, err := cfg.Backend.ProbeAndLoad(ctx, elfBytes, cfg.CgroupPath, cfgVal)
 	if err != nil {
 		if cfg.RequireBPF {
-			return nil, fmt.Errorf("load eBPF program: %w", err)
+			return nil, fmt.Errorf("require-ebpf enabled: kernel eBPF cgroup attachment failed: %w", err)
 		}
 		ctrl.active = false
 		ctrl.emitAudit(auditRecord{Event: "EBPF_UNAVAILABLE_FALLBACK", Reason: err.Error()})
@@ -438,6 +441,21 @@ func (c *Controller) Active() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.active && !c.closed
+}
+
+// Attached reports whether the eBPF ELF object was loaded into the kernel and attached to the target cgroup.
+func (c *Controller) Attached() bool {
+	return c.Active()
+}
+
+// CgroupPath returns the target cgroup v2 path configured for eBPF attachment.
+func (c *Controller) CgroupPath() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cgroupPath
 }
 
 // SyncResolvedIPs pushes resolved IPv4 addresses and monotonic expiry timestamps into allowed_ipv4.

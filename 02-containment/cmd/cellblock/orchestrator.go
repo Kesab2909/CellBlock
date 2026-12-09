@@ -215,14 +215,18 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 	}
 	defer func() { _ = fw.Teardown(context.Background()) }()
 
-	// 5. Initialize eBPF controller (graceful fallback unless RequireBPF is true).
+	// 5. Initialize eBPF controller (graceful fallback unless RequireBPF / CELLBLOCK_REQUIRE_EBPF is true).
+	requireEBPF := cfg.RequireBPF || envBoolTrue("CELLBLOCK_REQUIRE_EBPF")
+	if requireEBPF && strings.TrimSpace(cfg.BPFObjectPath) == "" {
+		return RunResult{ExitCode: 1}, errors.New("require-ebpf enabled: kernel eBPF cgroup attachment failed: --bpf-object path is required")
+	}
 	bpfCtrl, err := bpf.NewController(ctx, bpf.ControllerConfig{
 		BPFObjectPath: cfg.BPFObjectPath,
 		AgentUID:      sandbox.DefaultAgentUID,
 		BrokerIP:      topo.BrokerIP,
 		BlockIPv6:     spec.IsIPv6Blocked(),
 		Enforce:       true,
-		RequireBPF:    cfg.RequireBPF,
+		RequireBPF:    requireEBPF,
 		Backend:       deps.BPFBackend,
 		AuditWriter:   auditSink,
 	})
@@ -230,6 +234,21 @@ func Execute(ctx context.Context, cfg RunConfig, deps RuntimeDeps) (RunResult, e
 		return RunResult{ExitCode: 1}, fmt.Errorf("init eBPF controller: %w", err)
 	}
 	defer func() { _ = bpfCtrl.Close() }()
+
+	if requireEBPF && !bpfCtrl.Attached() {
+		return RunResult{ExitCode: 1}, errors.New("require-ebpf enabled: kernel eBPF cgroup attachment failed")
+	}
+
+	ebpfMode := "fallback"
+	if bpfCtrl.Attached() {
+		ebpfMode = "kernel"
+	}
+	_, _ = cw.Append("EBPF_ATTACHED", map[string]any{
+		"attached":     bpfCtrl.Attached(),
+		"mode":         ebpfMode,
+		"cgroup_path":  bpfCtrl.CgroupPath(),
+		"require_ebpf": requireEBPF,
+	})
 
 	// 6. Start exact-FQDN DNS stub with synchronous firewall + eBPF OnResolve programming.
 	allowlist, err := dns.NewAllowlist(spec.Network.AllowDomains)
@@ -470,6 +489,11 @@ func waitForBrokerHealthz(ctx context.Context, listenAddr string, errCh <-chan e
 		time.Sleep(15 * time.Millisecond)
 	}
 	return fmt.Errorf("broker server failed /healthz readiness check at %s", healthURL)
+}
+
+func envBoolTrue(name string) bool {
+	v := strings.TrimSpace(os.Getenv(name))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 type localSimOIDCProvider struct{}

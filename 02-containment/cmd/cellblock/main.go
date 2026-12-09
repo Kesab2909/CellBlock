@@ -170,13 +170,15 @@ func runExecuteSubcommand(args []string, stdout, stderr io.Writer) int {
 		requireBPF    bool
 		localSim      bool
 	)
+	defaultRequireEBPF := envBoolTrue("CELLBLOCK_REQUIRE_EBPF")
 	fs.StringVar(&policyPath, "policy", "", "path to cage.yml policy file (required)")
 	fs.StringVar(&repo, "repo", defaultRepo, "repository name for policy interpolation")
 	fs.StringVar(&runID, "run-id", defaultRunID, "run ID for policy interpolation")
 	fs.StringVar(&roleARN, "role-arn", "", "AWS IAM role ARN for OIDC AssumeRoleWithWebIdentity")
 	fs.StringVar(&auditLogPath, "audit-log", "", "path to write JSON audit log (defaults to stderr)")
 	fs.StringVar(&bpfObjectPath, "bpf-object", "", "path to compiled egress_monitor.bpf.o")
-	fs.BoolVar(&requireBPF, "require-bpf", false, "fail closed if eBPF cannot be attached")
+	fs.BoolVar(&requireBPF, "require-ebpf", defaultRequireEBPF, "fail closed if kernel eBPF cgroup attachment cannot succeed (also CELLBLOCK_REQUIRE_EBPF=1)")
+	fs.BoolVar(&requireBPF, "require-bpf", defaultRequireEBPF, "alias for --require-ebpf")
 	fs.BoolVar(&localSim, "local-sim", false, "use synthetic local OIDC/STS credentials for non-AWS simulation")
 
 	if err := fs.Parse(args); err != nil {
