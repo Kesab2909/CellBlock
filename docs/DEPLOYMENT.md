@@ -118,7 +118,7 @@ jobs:
             --audit-log audit.jsonl \
             -- /usr/local/bin/agent-cmd
 
-      - name: Verify cryptographic audit chain and zero secret leaks
+      - name: Verify tamper-evident hash-chained log and zero secret leaks
         if: always()
         run: |
           /usr/local/bin/cellblock verify-audit --file audit.jsonl --json

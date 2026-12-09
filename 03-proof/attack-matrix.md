@@ -1,6 +1,6 @@
 # CellBlock 8-Attack Breach-vs-Containment Proof Matrix
 
-This document summarizes the 8 adversarial attack vectors simulated in `01-breach-lab` and how `02-containment` neutralizes each vector in depth.
+This document summarizes the 8 deterministic post-compromise attack vectors simulated in `01-breach-lab` and how `02-containment` mitigates each vector in depth.
 
 ## Side-by-Side Matrix
 

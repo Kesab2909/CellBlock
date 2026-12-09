@@ -54,7 +54,7 @@ flowchart LR
 
 ---
 
-## 3. Cryptographic Audit Log Integrity Model
+## 3. Tamper-Evident Hash-Chained Log Integrity Model
 
 Every lifecycle and security event (`RUN_STARTED`, `BROKER_CRED_ISSUED`, `COMMENT_SECRET_BLOCKED`, `DNS_*`, `EBPF_*`, `RUN_COMPLETED`) is written through `telemetry.ChainedWriter` (`02-containment/telemetry/audit_verifier.go`):
 
@@ -71,9 +71,11 @@ CellBlock is engineered for defense-in-depth on standard Linux CI/CD runners, bu
 
 1. **Host Linux Kernel Zero-Days (Container/Netns Escape):**
    - CellBlock isolates the agent using Linux network namespaces, UID/GID separation, `/proc` `hidepid=2`, `nftables`, and eBPF. A kernel privilege-escalation vulnerability exploited by the agent could bypass namespace and UID boundaries. Mitigation for high-assurance multi-tenant workloads requires hardware virtualization (e.g., Firecracker or Kata Containers).
-2. **Semantic Exfiltration Within Explicitly Permitted Data Planes:**
-   - If a `cage.yml` policy grants `s3:PutObject` on `allowed/*` or `github.allow_comment: true`, an agent can exfiltrate non-secret data or encode low-entropy natural language into those permitted channels without triggering `ScanText`.
-3. **Covert Timing & Rate-Limited Side Channels:**
-   - Although `dns.StubServer` enforces exact-FQDN matching and per-second rate limiting (`dns_rate_limit_per_sec`), low-bandwidth timing or query-ordering side channels targeting an allowlisted domain remain possible.
-4. **Unprivileged Runner Fallback Without eBPF:**
+2. **Data Exfiltration Over Explicitly Allowlisted Endpoints:**
+   - CellBlock **does not** prevent data exfiltration over explicitly allowlisted endpoints—such as non-secret prose posted through the GitHub comment proxy (`github.allow_comment: true`), requests sent to an allowlisted LLM provider API, data written to an `s3:PutObject`-permitted `allowed/*` prefix, or exfiltration to shared-IP CDNs if their domain is allowlisted.
+3. **Malicious or Poisoned Code Patches Authored Before Human Review:**
+   - CellBlock **does not** evaluate the semantic safety of source code changes, pull requests, or patches authored by the agent inside its scratch directory prior to human code review.
+4. **Covert Timing & Rate-Limited Side Channels:**
+   - Although `dns.StubServer` rate-limits and reduces DNS tunneling (exact FQDN allowlist + `NXDOMAIN` + token bucket via `dns_rate_limit_per_sec`), low-bandwidth timing or query-ordering side channels targeting an allowlisted domain remain possible.
+5. **Unprivileged Runner Fallback Without eBPF:**
    - When `cellblock run` is executed without `CAP_BPF`/`CAP_SYS_ADMIN` and without `--require-bpf`, `bpf.NewController` logs a fallback warning and relies on `nftables` + network namespace isolation. Production deployments should enforce `--require-bpf` on privileged/eBPF-capable runners.

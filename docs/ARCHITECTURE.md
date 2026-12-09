@@ -1,6 +1,6 @@
 # CellBlock System Architecture
 
-CellBlock is a zero-trust, fail-closed containment runtime for autonomous CI/CD agents (such as GitHub Actions issue-triage or code-maintenance bots) operating inside untrusted prompt-injection surfaces. It isolates untrusted workloads across **five independent enforcement layers**: declarative IAM policy compilation, Linux network namespaces + `nftables`, pure-Go eBPF cgroup/tracepoint enforcement, an authoritative FQDN-allowlisted DNS stub, and an out-of-process UID-split credential & GitHub comment broker with a SHA-256 hash-chained audit trail.
+CellBlock is a fail-closed containment runtime for autonomous CI/CD agents (such as GitHub Actions issue-triage or code-maintenance bots) operating inside untrusted prompt-injection surfaces. It isolates untrusted workloads across **five independent enforcement layers**: declarative IAM policy compilation, Linux network namespaces + `nftables`, pure-Go eBPF cgroup/tracepoint enforcement, an authoritative FQDN-allowlisted DNS stub (which rate-limits and reduces DNS tunneling via exact FQDN allowlists, `NXDOMAIN`, and token-bucket rate limiting), and an out-of-process UID `65101`/`65102` credential & GitHub comment broker with a tamper-evident hash-chained log.
 
 ---
 
