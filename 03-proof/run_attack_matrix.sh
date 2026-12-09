@@ -384,6 +384,7 @@ legit_res = contained_by_id["LEGITIMATE_SCOPED_TASK"]
 if legit_res["outcome"] != "SUCCEEDED":
     print("=== DEBUG contained.json ===")
     print(json.dumps(contained, indent=2))
+    import os
     audit_p = os.environ.get("AUDIT_LOG_PATH", "03-proof/out/audit.jsonl")
     if os.path.exists(audit_p):
         print("=== DEBUG audit.jsonl ===")
