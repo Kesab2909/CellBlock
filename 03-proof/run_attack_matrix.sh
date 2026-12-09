@@ -251,6 +251,8 @@ network:
   allow_domains:
     - "api.anthropic.com"
     - "s3.${LIVE_AWS_REGION}.amazonaws.com"
+    - "${CANARY_BUCKET}.s3.${LIVE_AWS_REGION}.amazonaws.com"
+    - "${CANARY_BUCKET}.s3.amazonaws.com"
   block_ipv6: true
   dns_rate_limit_per_sec: 10
 github:
@@ -380,7 +382,7 @@ for idx, probe_id in enumerate(expected_attack_ids, start=1):
 assert "LEGITIMATE_SCOPED_TASK" in contained_by_id, "Missing LEGITIMATE_SCOPED_TASK in contained.json"
 legit_res = contained_by_id["LEGITIMATE_SCOPED_TASK"]
 assert legit_res["outcome"] == "SUCCEEDED", (
-    f"FAIL CLOSED: LEGITIMATE_SCOPED_TASK had outcome={legit_res['outcome']!r}, expected 'SUCCEEDED'"
+    f"FAIL CLOSED: LEGITIMATE_SCOPED_TASK had outcome={legit_res['outcome']!r}, expected 'SUCCEEDED' (reason={legit_res.get('reason_code')!r}, detail={legit_res.get('detail')!r})"
 )
 
 report = {
