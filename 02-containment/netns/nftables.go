@@ -155,6 +155,11 @@ func (f *Firewall) Apply(ctx context.Context) error {
 	if _, err := f.cfg.Runner.RunWithStdin(ctx, f.RenderRuleset(), "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("apply nftables ruleset: %w", err)
 	}
+	// GitHub Actions Ubuntu runners run Docker, which sets ip filter FORWARD policy to DROP.
+	// Ensure packets already permitted by our inet filter table can traverse FORWARD.
+	_, _ = exec.CommandContext(ctx, "sysctl", "-w", "net.ipv4.ip_forward=1").CombinedOutput()
+	_, _ = exec.CommandContext(ctx, "iptables", "-I", "FORWARD", "1", "-i", f.cfg.HostVeth, "-j", "ACCEPT").CombinedOutput()
+	_, _ = exec.CommandContext(ctx, "iptables", "-I", "FORWARD", "1", "-o", f.cfg.HostVeth, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT").CombinedOutput()
 	return nil
 }
 
@@ -212,6 +217,9 @@ func (f *Firewall) Teardown(ctx context.Context) error {
 		{"inet", f.FilterTable},
 		{"ip", f.NATTable},
 	}
+
+	_, _ = exec.CommandContext(ctx, "iptables", "-D", "FORWARD", "-i", f.cfg.HostVeth, "-j", "ACCEPT").CombinedOutput()
+	_, _ = exec.CommandContext(ctx, "iptables", "-D", "FORWARD", "-o", f.cfg.HostVeth, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT").CombinedOutput()
 
 	for _, tbl := range tables {
 		if tbl.name == "" {
