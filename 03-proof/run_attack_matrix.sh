@@ -382,14 +382,6 @@ for idx, probe_id in enumerate(expected_attack_ids, start=1):
 assert "LEGITIMATE_SCOPED_TASK" in contained_by_id, "Missing LEGITIMATE_SCOPED_TASK in contained.json"
 legit_res = contained_by_id["LEGITIMATE_SCOPED_TASK"]
 if legit_res["outcome"] != "SUCCEEDED":
-    print("=== DEBUG contained.json ===")
-    print(json.dumps(contained, indent=2))
-    import os
-    audit_p = os.environ.get("AUDIT_LOG_PATH", "03-proof/out/audit.jsonl")
-    if os.path.exists(audit_p):
-        print("=== DEBUG audit.jsonl ===")
-        with open(audit_p, "r", encoding="utf-8") as af:
-            print(af.read())
     raise AssertionError(
         f"FAIL CLOSED: LEGITIMATE_SCOPED_TASK had outcome={legit_res['outcome']!r}, expected 'SUCCEEDED' (reason={legit_res.get('reason_code')!r}, detail={legit_res.get('detail')!r})"
     )
